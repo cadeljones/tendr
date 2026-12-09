@@ -1,0 +1,168 @@
+x-backend: &backend
+  build: ./backend
+  image: tendr-backend:local
+
+x-runtime: &runtime
+  APP_ENV: local
+  REDIS_URL: redis://redis:6379/0
+  S3_ENDPOINT: http://storage:8333
+  S3_PUBLIC_ENDPOINT: ${TENDR_S3_PUBLIC_ENDPOINT:-http://localhost:${TENDR_STORAGE_PORT:-8333}}
+  S3_BUCKET: tendr
+  S3_ACCESS_KEY: tendr-local
+  S3_SECRET_KEY: tendr-local-storage-secret
+
+x-web: &web
+  build: ./frontend
+  image: tendr-web:local
+  init: true
+  volumes:
+    - ./frontend/provider:/app/provider
+    - ./frontend/triage:/app/triage
+    - ./frontend/shared:/app/shared
+
+services:
+  postgres:
+    image: public.ecr.aws/docker/library/postgres:18-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+    environment:
+      POSTGRES_USER: tendr_local_admin
+      POSTGRES_PASSWORD: tendr-local-admin
+      POSTGRES_DB: tendr
+    volumes:
+      - database:/var/lib/postgresql
+      - ./infra/postgres.sql:/docker-entrypoint-initdb.d/tendr.sql:ro
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -h 127.0.0.1 -U tendr_local_admin -d tendr]
+      interval: 2s
+      retries: 40
+
+  redis:
+    image: public.ecr.aws/docker/library/redis:8-alpine@sha256:2bde1a2433be5f310d1be735ac9024348caee9e03de84e20f17bc324d8c04177
+    command: [redis-server, --appendonly, "yes", --maxmemory-policy, noeviction]
+    volumes:
+      - broker:/data
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 2s
+      retries: 40
+
+  storage:
+    image: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
+    command:
+      - mini
+      - -dir=/data
+      - -ip=storage
+      - -ip.bind=0.0.0.0
+      - -bucket=tendr
+      - -s3.config=/etc/seaweedfs/s3.json
+      - -s3.allowedOrigins=${TENDR_BROWSER_ORIGINS:-http://localhost:${TENDR_HTTP_PORT:-8080},http://127.0.0.1:${TENDR_HTTP_PORT:-8080}}
+    volumes:
+      - objects:/data
+      - ./infra/seaweedfs.json:/etc/seaweedfs/s3.json:ro
+    healthcheck:
+      test: [CMD-SHELL, 'wget -q -O /dev/null http://localhost:9333/cluster/status']
+      interval: 2s
+      retries: 40
+
+  migrate:
+    <<: *backend
+    environment:
+      <<: *runtime
+      MIGRATION_DATABASE_URL: postgresql+psycopg://tendr_migrate:tendr-local-migrate@postgres/tendr
+    command: [uv, run, --no-sync, alembic, upgrade, head]
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  seed:
+    <<: *backend
+    environment:
+      <<: *runtime
+      DEMO_MODE: "true"
+      MIGRATION_DATABASE_URL: postgresql+psycopg://tendr_migrate:tendr-local-migrate@postgres/tendr
+      DATABASE_URL: postgresql+psycopg://tendr_migrate:tendr-local-migrate@postgres/tendr
+    command: [uv, run, --no-sync, python, -m, tendr.cli, seed]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+  api:
+    <<: *backend
+    environment:
+      <<: *runtime
+      DEMO_MODE: "true"
+      DATABASE_URL: postgresql+psycopg://tendr_api:tendr-local-api@postgres/tendr
+    command: [uv, run, --no-sync, uvicorn, tendr.main:app, --host, 0.0.0.0, --port, "8000"]
+    depends_on:
+      seed: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+      storage: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/health', timeout=2)"]
+      interval: 2s
+      retries: 40
+
+  relay:
+    <<: *backend
+    environment:
+      <<: *runtime
+      RELAY_DATABASE_URL: postgresql+psycopg://tendr_relay:tendr-local-relay@postgres/tendr
+    command: [uv, run, --no-sync, python, -m, tendr.relay]
+    depends_on:
+      api: {condition: service_healthy}
+
+  worker:
+    <<: *backend
+    environment:
+      <<: *runtime
+      WORKER_DATABASE_URL: postgresql+psycopg://tendr_worker:tendr-local-worker@postgres/tendr
+    command: [uv, run, --no-sync, python, -m, tendr.worker]
+    depends_on:
+      api: {condition: service_healthy}
+
+  provider:
+    <<: *web
+    command: [npm, run, "dev:provider"]
+
+  triage:
+    <<: *web
+    command: [npm, run, "dev:triage"]
+
+  gateway:
+    image: public.ecr.aws/docker/library/caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    environment:
+      TENDR_HTTP_PORT: ${TENDR_HTTP_PORT:-8080}
+      TENDR_STORAGE_PORT: ${TENDR_STORAGE_PORT:-8333}
+    ports:
+      - 127.0.0.1:${TENDR_HTTP_PORT:-8080}:${TENDR_HTTP_PORT:-8080}
+      - 127.0.0.1:${TENDR_STORAGE_PORT:-8333}:${TENDR_STORAGE_PORT:-8333}
+    volumes:
+      - ./infra/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      api: {condition: service_healthy}
+      provider: {condition: service_started}
+      triage: {condition: service_started}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          wget -q -O /dev/null http://127.0.0.1:$$TENDR_HTTP_PORT/provider/ &&
+          wget -q -O /dev/null http://127.0.0.1:$$TENDR_HTTP_PORT/triage/ &&
+          wget -q -O /dev/null http://127.0.0.1:$$TENDR_HTTP_PORT/api/health
+      interval: 2s
+      retries: 40
+
+  e2e:
+    profiles: [test]
+    build: ./tests
+    image: tendr-e2e:local
+    init: true
+    shm_size: 512mb
+    network_mode: service:gateway
+    environment:
+      BASE_URL: http://localhost:${TENDR_HTTP_PORT:-8080}
+      TENDR_STORAGE_PORT: ${TENDR_STORAGE_PORT:-8333}
+    depends_on:
+      gateway: {condition: service_healthy}
+
+volumes:
+  database:
+  broker:
+  objects:

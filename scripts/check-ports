@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+for port in "${TENDR_HTTP_PORT:-8080}" "${TENDR_STORAGE_PORT:-8333}"; do
+  if [[ ! $port =~ ^[0-9]{1,5}$ ]] || (( 10#$port < 1024 || 10#$port > 65535 )); then
+    printf 'Invalid Tendr port: %s (expected 1024–65535).\n' "$port" >&2
+    exit 1
+  fi
+  if ( : >/dev/tcp/127.0.0.1/"$port" ) 2>/dev/null; then
+    printf 'Port %s is in use. If Tendr is stopped, choose a different port.\n' "$port" >&2
+  fi
+done

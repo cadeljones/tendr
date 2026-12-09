@@ -1,0 +1,33 @@
+[project]
+name = "tendr"
+version = "0.1.0"
+requires-python = ">=3.15,<3.16"
+dependencies = [
+    "alembic>=1.16",
+    "argon2-cffi>=25.1",
+    "boto3>=1.40",
+    "fastapi>=0.116",
+    "psycopg>=3.2",
+    "redis>=6.4",
+    "sqlalchemy>=2.0",
+    "uvicorn>=0.35",
+]
+
+[dependency-groups]
+dev = ["httpx", "import-linter", "pytest", "ruff", "ty"]
+
+[tool.ruff]
+target-version = "py315"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B"]
+
+[tool.importlinter]
+root_package = "tendr"
+
+[[tool.importlinter.contracts]]
+name = "Infrastructure does not depend on application entrypoints"
+type = "forbidden"
+source_modules = ["tendr.db", "tendr.schema", "tendr.storage"]
+forbidden_modules = ["tendr.main", "tendr.worker", "tendr.relay", "tendr.cli"]

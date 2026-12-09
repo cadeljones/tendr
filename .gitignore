@@ -1,0 +1,15 @@
+/.env
+/.env.*
+/.claude/settings.local.json
+# Local Rapport/Rex harness setup; neither application nor CI needs these.
+/.mcp.json
+/opencode.json
+/.codex/config.toml
+/.agents/skills/rex/
+/.claude/skills/rex/
+/.opencode/skills/rex/
+/run-agent
+/demo.mp4
+/tests/node_modules/
+/tests/test-results/
+/tests/playwright-report/

@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# Every invocation owns its project, service names and volumes; never run tests against the demo.
+export COMPOSE_PROJECT_NAME="tendr-check-$$-$RANDOM"
+export TENDR_HTTP_PORT=$((21000 + RANDOM % 10000))
+export TENDR_STORAGE_PORT=$((31000 + RANDOM % 10000))
+export TENDR_S3_PUBLIC_ENDPOINT="http://localhost:$TENDR_STORAGE_PORT"
+export TENDR_BROWSER_ORIGINS="http://localhost:$TENDR_HTTP_PORT"
+
+cleanup() {
+  local status=$?
+  if ((status != 0)); then docker compose logs --tail 40 >&2 || true; fi
+  docker compose --profile test down --volumes --remove-orphans >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+case "${1:-}" in
+  check)
+    docker compose build api provider
+    docker compose run --rm --no-deps -T api uv run --no-sync ruff check .
+    docker compose run --rm --no-deps -T api uv run --no-sync ruff format --check .
+    docker compose run --rm --no-deps -T api uv run --no-sync ty check
+    docker compose run --rm --no-deps -T api uv run --no-sync lint-imports
+    docker run --rm -i -w /docs-check -v "$PWD:/docs-check:ro" tendr-backend:local python - < scripts/check-doc-links.py
+    docker run --rm tendr-web:local npm run check
+    docker run --rm tendr-web:local npm run build
+    ./scripts/openapi check
+    ;;
+  test)
+    docker compose build api provider
+    docker compose up -d --wait --wait-timeout 120 postgres redis storage
+    docker compose run --rm -T migrate
+    docker compose run --rm --no-deps -T migrate uv run --no-sync alembic check
+    docker compose run --rm --no-deps -T \
+      -e MIGRATION_DATABASE_URL=postgresql+psycopg://tendr_migrate:tendr-local-migrate@postgres/tendr \
+      -e WORKER_DATABASE_URL=postgresql+psycopg://tendr_worker:tendr-local-worker@postgres/tendr \
+      -e RELAY_DATABASE_URL=postgresql+psycopg://tendr_relay:tendr-local-relay@postgres/tendr \
+      -e APP_ENV=test -e DEMO_MODE=true api uv run --no-sync pytest -q
+    docker run --rm tendr-web:local npm test
+    ;;
+  smoke|recovery)
+    docker compose --profile test build api provider e2e
+    docker compose up -d --wait --wait-timeout 150 gateway worker relay
+    docker compose --profile test run --rm -T e2e npm exec --offline -- playwright test --grep "@$1"
+    ;;
+  *) echo 'Usage: scripts/verify {check|test|smoke|recovery}' >&2; exit 2 ;;
+esac

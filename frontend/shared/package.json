@@ -1,0 +1,14 @@
+{
+  "name": "@tendr/shared",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./api": "./src/api.ts",
+    "./ui": "./src/ui.tsx",
+    "./styles.css": "./src/styles.css"
+  },
+  "peerDependencies": {
+    "@tanstack/react-query": "^5",
+    "react": "^19"
+  }
+}

@@ -1,0 +1,22 @@
+@import "tailwindcss";
+@source "./";
+
+@layer base {
+  body {
+    @apply bg-slate-50 text-slate-900 antialiased;
+  }
+  label {
+    @apply grid gap-1.5 font-medium text-slate-800;
+  }
+  input,
+  select,
+  textarea {
+    @apply w-full rounded-lg border border-slate-400 bg-white px-3 py-2 font-normal;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-teal-700;
+  }
+  button:not(:disabled) {
+    @apply cursor-pointer;
+  }
+}

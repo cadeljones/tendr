@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+area=$1
+shift
+files=()
+for file in "$@"; do files+=("${file#"$area"/}"); done
+cd "$area"
+case "$area" in
+  backend)
+    uv run --locked ruff check -- "${files[@]}"
+    uv run --locked ruff format --check -- "${files[@]}"
+    ;;
+  frontend)
+    node_modules/.bin/prettier --check -- "${files[@]}"
+    node_modules/.bin/eslint -- "${files[@]}"
+    ;;
+esac

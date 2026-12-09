@@ -1,0 +1,9 @@
+{
+  "identities": [
+    {
+      "name": "tendr-local",
+      "credentials": [{"accessKey": "tendr-local", "secretKey": "tendr-local-storage-secret"}],
+      "actions": ["Read:tendr", "Write:tendr", "List:tendr"]
+    }
+  ]
+}

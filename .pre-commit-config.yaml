@@ -1,0 +1,24 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+      - id: check-merge-conflict
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+  - repo: local
+    hooks:
+      - id: backend-style
+        name: Ruff (check only)
+        entry: scripts/staged-style backend
+        language: system
+        types: [python]
+        files: ^backend/
+      - id: frontend-style
+        name: Prettier and ESLint (check only)
+        entry: scripts/staged-style frontend
+        language: system
+        files: ^frontend/.*\.[cm]?[jt]sx?$
+        exclude: schema\.generated\.ts$

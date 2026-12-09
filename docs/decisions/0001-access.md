@@ -1,0 +1,28 @@
+# 0001: Access and office administration
+
+**Status:** Accepted. M1 uses seeded identities and a restricted CLI; the office-facing administration below is later v1 scope.
+
+## V1 decision
+
+| Action | Who can do it | How |
+| --- | --- | --- |
+| Provision, reset, or revoke a provider account | Active office staff in that provider's office | Office-facing application |
+| Provision, reset, or revoke another office staff member | Active office staff in the same office | Office-facing application |
+| Create or deactivate an office and bootstrap its first staff account | System administrator | Restricted administrative script |
+
+In v1, both account-management capabilities come with the office-staff role. There is no public signup, cross-office administration by office staff, or super-admin web interface. Authentication remains first-party and runnable locally without an external identity provider or MFA.
+
+## Access and revocation
+
+- **No email invites or shared default password.** Issue a unique, expiring, single-use temporary password, reveal it once for staff-mediated handoff, and store its Argon2id hash. The credential is bound to its account, role, and office. Consuming it grants only a short-lived setup session that can set a permanent password. Reset through the same audited flow and revoke existing sessions. Demo credentials require explicit local/test mode; fail closed elsewhere.
+- **Provider and triager are the M1 browser roles.** Providers see their own drafts and reports plus minimal details for actively assigned patients; no office queue or internal triage notes. Triagers act on cases routed to their active office. At submission, the server resolves the office from the patient's active care assignment and persists it; later reassignment does not move the case. Seed patients and assignments in M1.
+- **API authorization plus RLS.** Apply role, membership and scope checks to reports, upload and playback, and SSE. Run the API as a non-owner without `BYPASSRLS`, set identity per transaction, and use separate migration and service roles. Use opaque Postgres sessions, `HttpOnly` cookies (`Secure` in production), CSRF protection and sign-in throttling. Revalidate SSE on events and periodically while idle. Revocation or office deactivation removes affected access, including sessions and live subscriptions, without deleting records or audit history.
+- **Audit access and state changes.** Record actor, target, office, time and outcome for provisioning, resets, activation, revocation, office changes, report/media access, and workflow changes. Restrict audit access; keep clinical contents, credentials, and signed URLs out of operational logs, traces, and job payloads.
+
+## Tradeoff and revisit
+
+Temporary passwords avoid a mail dependency but make staff responsible for secure handoff and recovery. Confirm the account identifier before implementing sign-in, and review password-only access before using real patient data.
+
+The broad office-staff role keeps v1 administration simple, but it grants more authority than some staff will need and lets one staff member revoke another. Script-only office lifecycle management keeps global privileges out of the web application, but it makes onboarding, offboarding, and recovery dependent on a system administrator. Before rollout, define how an office recovers if its last active staff member loses access.
+
+Revisit before onboarding beyond the initial offices, or sooner if an office needs to delegate account administration. Plan to make **manage providers** and **manage office staff** independent permissions, separate from normal triage access. Add a restricted, audited **super-admin interface** for office creation, initial staff provisioning, and deactivation when script-based administration no longer meets the team's needs. Decide privilege levels, delegation rules, and stronger sign-in requirements for that interface before building it.
