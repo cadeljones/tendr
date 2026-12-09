@@ -9,7 +9,8 @@ from sqlalchemy import delete, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as upsert
 
 from tendr.db import demo_mode, engine
-from tendr.schema import assignments, offices, patients, sessions, users
+from tendr.office_schema import office_patients
+from tendr.schema import offices, patients, sessions, users
 from tendr.security import PASSWORDS, audit_action, new_temporary_password
 
 
@@ -41,15 +42,14 @@ def seed() -> None:
             )
             if row.rowcount:
                 audit_action(db, "cli", office, username, "demo-account-created")
-        for patient_id, name, provider in (
-            ("demo-patient", "Robin Example", "provider"),
-            ("other-patient", "Sam Sample", "provider2"),
+        for patient_id, name in (
+            ("demo-patient", "Robin Example"),
+            ("other-patient", "Sam Sample"),
         ):
             db.execute(upsert(patients).values(id=patient_id, name=name).on_conflict_do_nothing())
             db.execute(
-                upsert(assignments)
+                upsert(office_patients)
                 .values(
-                    provider_id=provider,
                     patient_id=patient_id,
                     office_id="demo-office",
                 )

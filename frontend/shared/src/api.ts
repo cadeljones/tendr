@@ -127,10 +127,4 @@ export const api = {
   officePatients: () => request<OfficePatient[]>("/office/patients"),
   createPatient: (body: Schema["NewPatient"], csrf: string) =>
     request<OfficePatient>("/office/patients", body, csrf),
-  assignPatient: (id: string, body: Schema["Assignments"], csrf: string) =>
-    request<OfficePatient>(
-      `/office/patients/${segment(id)}/assignments`,
-      body,
-      csrf,
-    ),
 };

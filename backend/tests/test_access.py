@@ -70,10 +70,11 @@ async def test_report_scope_and_idempotency(api, postgres):
         await sign_in(peer, "provider2")
         triage_headers = await sign_in(triager, "triager")
         await sign_in(outside, "triager2")
-        assert [row["id"] for row in (await provider.get("/api/patients")).json()] == [
-            "demo-patient"
-        ]
-        assert [row["id"] for row in (await peer.get("/api/patients")).json()] == ["other-patient"]
+        expected_patients = {"demo-patient", "other-patient"}
+        assert {
+            row["id"] for row in (await provider.get("/api/patients")).json()
+        } == expected_patients
+        assert {row["id"] for row in (await peer.get("/api/patients")).json()} == expected_patients
         payload = {
             "idempotencyKey": str(uuid4()),
             "patientId": "demo-patient",
@@ -120,12 +121,15 @@ def test_rls_resets_on_same_connection_and_service_roles_cannot_read_reports(pos
     with pooled.begin() as db:
         db_id = db.execute(text("SELECT pg_backend_pid()")).scalar_one()
         scope(db, Actor("provider", "provider", "provider", "demo-office"))
-        assert db.execute(text("SELECT id FROM patients")).scalars().all() == ["demo-patient"]
+        assert set(db.execute(text("SELECT id FROM patients")).scalars()) == {
+            "demo-patient",
+            "other-patient",
+        }
     with pooled.begin() as db:
         assert db.execute(text("SELECT pg_backend_pid()")).scalar_one() == db_id
         assert db.execute(text("SELECT id FROM patients")).scalars().all() == []
-        scope(db, Actor("provider2", "provider2", "provider", "demo-office"))
-        assert db.execute(text("SELECT id FROM patients")).scalars().all() == ["other-patient"]
+        scope(db, Actor("outside", "outside", "provider", "other-office"))
+        assert db.execute(text("SELECT id FROM patients")).scalars().all() == []
     pooled.dispose()
     with engine().begin() as db, pytest.raises(ProgrammingError):
         db.execute(text("SELECT actor FROM audit"))

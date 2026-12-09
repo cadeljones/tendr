@@ -500,23 +500,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/office/patients/{id}/assignments": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Replace Assignments */
-        post: operations["replace_assignments_api_office_patients__id__assignments_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -532,11 +515,6 @@ export interface components {
             vitals: components["schemas"]["Vitals"];
             /** Attachmentids */
             attachmentIds: string[];
-        };
-        /** Assignments */
-        Assignments: {
-            /** Providerids */
-            providerIds: string[];
         };
         /** Attachment */
         Attachment: {
@@ -654,8 +632,6 @@ export interface components {
         };
         /** OfficePatient */
         OfficePatient: {
-            /** Providerids */
-            providerIds: string[];
             /** Id */
             id: string;
             /** Name */
@@ -1745,41 +1721,6 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["NewPatient"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OfficePatient"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    replace_assignments_api_office_patients__id__assignments_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["Assignments"];
             };
         };
         responses: {

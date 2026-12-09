@@ -22,8 +22,8 @@ from tendr.contracts import (
 )
 from tendr.db import lock
 from tendr.media_formats import media_format
+from tendr.office_schema import office_patients
 from tendr.schema import (
-    assignments,
     case_history,
     cases,
     outbox,
@@ -40,27 +40,21 @@ from tendr.security import Actor, audit_action, digest
 def patient_list(db: Connection, actor: Actor) -> list[Patient]:
     rows = db.execute(
         select(patients)
-        .join(assignments)
-        .where(
-            assignments.c.provider_id == actor.id,
-            assignments.c.office_id == actor.office_id,
-            assignments.c.active.is_(True),
-        )
+        .join(office_patients)
+        .where(office_patients.c.office_id == actor.office_id)
         .order_by(patients.c.name)
     ).mappings()
     return [Patient(id=row.id, name=row.name) for row in rows]
 
 
-def assignment(db: Connection, actor: Actor, patient_id: str) -> RowMapping:
+def office_patient(db: Connection, actor: Actor, patient_id: str) -> RowMapping:
     row = (
         db.execute(
-            select(patients.c.name, assignments.c.office_id)
-            .join(assignments)
+            select(patients.c.name, office_patients.c.office_id)
+            .join(office_patients)
             .where(
                 patients.c.id == patient_id,
-                assignments.c.provider_id == actor.id,
-                assignments.c.office_id == actor.office_id,
-                assignments.c.active.is_(True),
+                office_patients.c.office_id == actor.office_id,
             )
         )
         .mappings()
@@ -294,15 +288,15 @@ def submit(db: Connection, actor: Actor, data: Submission) -> Report:
             raise HTTPException(409, "Idempotency key already used for different data")
         current = get_report(db, actor, previous.id, read=True)
         return current if current.version == 1 else snapshots(db, previous.id, 1, exact=True)[0]
-    assigned = assignment(db, actor, data.patientId)
+    patient = office_patient(db, actor, data.patientId)
     report_id = str(uuid4())
     db.execute(
         insert(reports).values(
             id=report_id,
             provider_id=actor.id,
-            office_id=assigned.office_id,
+            office_id=patient.office_id,
             patient_id=data.patientId,
-            patient_name=assigned.name,
+            patient_name=patient.name,
             version=0,
             idempotency_key=data.idempotencyKey,
             request_hash=request_hash,
@@ -312,8 +306,8 @@ def submit(db: Connection, actor: Actor, data: Submission) -> Report:
     )
     db.execute(insert(cases).values(report_id=report_id))
     publish(db, require_report(db, actor, report_id), data)
-    audit_action(db, actor.id, assigned.office_id, report_id, "report-submitted")
-    db.execute(insert(outbox).inline().values(office_id=assigned.office_id, provider_id=actor.id))
+    audit_action(db, actor.id, patient.office_id, report_id, "report-submitted")
+    db.execute(insert(outbox).inline().values(office_id=patient.office_id, provider_id=actor.id))
     return get_report(db, actor, report_id)
 
 

@@ -1,6 +1,6 @@
 # Milestone 1: runnable foundation
 
-**Acceptance contract.** Verify the repo, both apps, and their real service boundaries with one reference workflow and synthetic data. A new teammate or agent should be able to run it and safely make the next change.
+**Historical M1 acceptance contract.** For the current shared patient directory, see [office onboarding](domains/office.md). M1 verified the repo, both apps, and their real service boundaries with a synthetic reference workflow.
 
 - [ ] **Clean clone:** `just dev` and its Compose fallback start healthy services, apply committed migrations, and idempotently seed a provider, triager, assignment, and out-of-scope identities. Both apps hot-reload behind Caddy. Document the local origin, demo logins, configurable port, rebuild/reset, and where to look for failed migrations, stuck media, and paused live updates.
 - [ ] **Authentication:** Exercise both seeded sign-in and CLI-issued temporary credentials. Test setup-only access, CSRF, same-office provider isolation, cross-office denial, transaction-scoped RLS on pooled connections, and revocation of sessions and open SSE. Check report, upload, and playback access.

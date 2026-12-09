@@ -165,7 +165,7 @@ test("an open triage tab receives a browser amendment and iPhone-format media @m
   }
 });
 
-test("office staff onboard an assigned provider and revoke the session @m2", async ({
+test("office patients are available to a new provider without assignment @m2", async ({
   browser,
   baseURL,
 }) => {
@@ -191,18 +191,7 @@ test("office staff onboard an assigned provider and revoke the session @m2", asy
     const patients = office.getByRole("region", { name: "Office patients" });
     await patients.getByLabel("Patient name").fill(patient);
     await patients.getByRole("button", { name: "Create patient" }).click();
-    const assignment = patients.getByRole("group", {
-      name: `Active providers for ${patient}`,
-    });
-    await assignment
-      .getByRole("checkbox", { name: username, exact: true })
-      .check();
-    await assignment
-      .getByRole("button", { name: `Save providers for ${patient}` })
-      .click();
-    await expect(
-      office.getByText(`Updated providers for ${patient}.`),
-    ).toBeVisible();
+    await expect(office.getByText(`Created patient ${patient}.`)).toBeVisible();
 
     await signIn(provider, "provider", username, oneTime!);
     await expect(

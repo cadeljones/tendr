@@ -21,7 +21,7 @@ from tendr.contracts import (
 )
 from tendr.db import lock
 from tendr.media_formats import MAX_BYTES, extension, media_format
-from tendr.reports import assignment, attachment
+from tendr.reports import attachment, office_patient
 from tendr.schema import outbox, report_media, reports, uploads
 from tendr.security import Actor, audit_action
 
@@ -29,7 +29,7 @@ UPLOAD_TTL = timedelta(hours=1)
 
 
 def create_upload(db: Connection, actor: Actor, data: UploadRequest) -> Upload:
-    assigned = assignment(db, actor, data.patientId)
+    patient = office_patient(db, actor, data.patientId)
     file_format = media_format(data.filename)
     mime = data.contentType.partition(";")[0].strip().lower()
     if file_format is None or mime not in file_format.upload_types | {"", storage.ORIGINAL_TYPE}:
@@ -38,7 +38,7 @@ def create_upload(db: Connection, actor: Actor, data: UploadRequest) -> Upload:
         raise HTTPException(422, "Attachment exceeds the upload size limit")
     upload_id = str(uuid4())
     expires = datetime.now(UTC) + UPLOAD_TTL
-    location = storage.path(assigned.office_id, actor.id, upload_id)
+    location = storage.path(patient.office_id, actor.id, upload_id)
     lock(db, f"upload:{upload_id}")
     storage_id = storage.create(location, extension(data.filename))
     try:
@@ -46,7 +46,7 @@ def create_upload(db: Connection, actor: Actor, data: UploadRequest) -> Upload:
             insert(uploads).values(
                 id=upload_id,
                 provider_id=actor.id,
-                office_id=assigned.office_id,
+                office_id=patient.office_id,
                 patient_id=data.patientId,
                 filename=data.filename,
                 size=data.size,
@@ -56,7 +56,7 @@ def create_upload(db: Connection, actor: Actor, data: UploadRequest) -> Upload:
                 next_attempt_at=expires,
             )
         )
-        audit_action(db, actor.id, assigned.office_id, upload_id, "upload-created")
+        audit_action(db, actor.id, patient.office_id, upload_id, "upload-created")
     except SQLAlchemyError:
         with suppress(BotoCoreError, ClientError):
             storage.abort(location, storage_id)
@@ -78,7 +78,7 @@ def own_upload(db: Connection, actor: Actor, upload_id: str) -> RowMapping:
     )
     if row is None:
         raise HTTPException(404, "Upload not found")
-    assignment(db, actor, row.patient_id)
+    office_patient(db, actor, row.patient_id)
     return row
 
 

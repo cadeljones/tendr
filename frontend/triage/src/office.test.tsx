@@ -23,7 +23,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("shows issued passwords only until dismissal and assigns only active providers", async () => {
+it("shows issued passwords only until dismissal and creates office patients", async () => {
   const revoked: Staff = {
     id: "revoked",
     username: "Revoked Provider",
@@ -66,10 +66,7 @@ it("shows issued passwords only until dismissal and assigns only active provider
           return new Response(null, { status: 204 });
         case "/api/office/patients":
           if (method === "GET") return Response.json(patient ? [patient] : []);
-          patient = { id: "patient", name: "New Patient", providerIds: [] };
-          return Response.json(patient);
-        case "/api/office/patients/patient/assignments":
-          patient = { ...patient!, providerIds: ["new"] };
+          patient = { id: "patient", name: "New Patient" };
           return Response.json(patient);
         default:
           throw new Error(`Unexpected URL: ${url}`);
@@ -103,29 +100,12 @@ it("shows issued passwords only until dismissal and assigns only active provider
     target: { value: "New Patient" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Create patient" }));
-  const providers = within(
-    await screen.findByRole("group", {
-      name: "Active providers for New Patient",
-    }),
+  await screen.findByText("Created patient New Patient.");
+  const directory = within(
+    screen.getByRole("region", { name: "Office patients" }),
   );
-  expect(
-    providers.queryByRole("checkbox", { name: "Revoked Provider" }),
-  ).toBeNull();
-  expect(
-    providers.queryByRole("checkbox", { name: "Office Admin" }),
-  ).toBeNull();
-  await waitFor(() =>
-    expect(
-      screen
-        .getByRole<HTMLButtonElement>("button", { name: "Create patient" })
-        .matches(":disabled"),
-    ).toBe(false),
-  );
-  fireEvent.click(providers.getByRole("checkbox", { name: "new-provider" }));
-  fireEvent.click(
-    providers.getByRole("button", { name: "Save providers for New Patient" }),
-  );
-  await screen.findByText("Updated providers for New Patient.");
+  await directory.findByText("New Patient");
+  expect(directory.queryByRole("checkbox")).toBeNull();
   await waitFor(() =>
     expect(
       screen
@@ -136,9 +116,6 @@ it("shows issued passwords only until dismissal and assigns only active provider
   fireEvent.click(screen.getByRole("button", { name: "Revoke new-provider" }));
   fireEvent.click(screen.getByRole("button", { name: "Confirm revoke" }));
   await screen.findByText("Revoked new-provider.");
-  await waitFor(() =>
-    expect(screen.queryByRole("checkbox", { name: "new-provider" })).toBeNull(),
-  );
   expect(writes).toEqual([
     {
       url: "/api/office/staff",
@@ -146,10 +123,6 @@ it("shows issued passwords only until dismissal and assigns only active provider
     },
     { url: "/api/office/staff/new/reset", body: {} },
     { url: "/api/office/patients", body: { name: "New Patient" } },
-    {
-      url: "/api/office/patients/patient/assignments",
-      body: { providerIds: ["new"] },
-    },
     { url: "/api/office/staff/new/revoke", body: {} },
   ]);
 });

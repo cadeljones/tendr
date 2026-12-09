@@ -62,14 +62,6 @@ patients = Table(
     Column("id", Text, primary_key=True),
     Column("name", Text, nullable=False),
 )
-assignments = Table(
-    "assignments",
-    metadata,
-    Column("provider_id", ForeignKey("users.id"), primary_key=True),
-    Column("patient_id", ForeignKey("patients.id"), primary_key=True),
-    Column("office_id", ForeignKey("offices.id"), nullable=False),
-    Column("active", Boolean, nullable=False, server_default=text("true")),
-)
 reports = Table(
     "reports",
     metadata,

@@ -1,6 +1,6 @@
 # 0001: Access and office administration
 
-**Status:** Accepted. M1 uses seeded identities and a restricted CLI; M2 adds [office-facing administration and assignments](../domains/office.md).
+**Status:** Accepted. M1 used seeded identities and a restricted CLI; M2 adds [office-facing administration and a shared patient directory](../domains/office.md).
 
 ## V1 decision
 
@@ -15,7 +15,7 @@ In v1, both account-management capabilities come with the office-staff role. The
 ## Access and revocation
 
 - **No email invites or shared default password.** Issue a unique, expiring, single-use temporary password, reveal it once for staff-mediated handoff, and store its Argon2id hash. The credential is bound to its account, role, and office. Consuming it grants only a short-lived setup session that can set a permanent password. Reset through the same audited flow and revoke existing sessions. Demo credentials require explicit local/test mode; fail closed elsewhere.
-- **Provider and triager are the M1 browser roles.** Providers see their own drafts and reports plus minimal details for actively assigned patients; no office queue or internal triage notes. Triagers act on cases routed to their active office. At submission, the server resolves the office from the patient's active care assignment and persists it; later reassignment does not move the case. Seed patients and assignments in M1.
+- **Providers and triagers are the browser roles.** All providers can look up and submit visits for patients in their own office. They can read their own reports only, with no access to the office queue or internal notes. Triagers act on cases routed to their office. The server verifies the patient belongs to the provider's office and persists the office at submission. A shared directory removes the need to maintain assignments for each provider and patient.
 - **API authorization plus RLS.** Apply role, membership and scope checks to reports, upload and playback, and SSE. Run the API as a non-owner without `BYPASSRLS`, set identity per transaction, and use separate migration and service roles. Use opaque Postgres sessions, `HttpOnly` cookies (`Secure` in production), CSRF protection and sign-in throttling. Revalidate SSE on events and periodically while idle. Revocation or office deactivation removes affected access, including sessions and live subscriptions, without deleting records or audit history.
 - **Audit access and state changes.** Record actor, target, office, time and outcome for provisioning, resets, activation, revocation, office changes, report/media access, and workflow changes. Restrict audit access; keep clinical contents, credentials, and signed URLs out of operational logs, traces, and job payloads.
 

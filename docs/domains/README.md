@@ -3,7 +3,7 @@
 Start here when changing a workflow, permission, or data invariant. Domain pages describe **what the application does today**, in terms that a developer or coding agent can check against code and tests.
 
 - [Submit a visit and follow up](visit.md): report submission, media recovery, live triage, and review.
-- [Onboard an office and assign patients](office.md): scoped provisioning, revocation, and assignments.
+- [Onboard an office and manage its patient directory](office.md): scoped provisioning, revocation, and shared access to office patients.
 
 Use the [glossary](../glossary.md) for shared terms, the [architecture map](../architecture.md) for service and code boundaries, and the decision records for rationale ([access](../decisions/0001-access.md), [workflow and delivery](../decisions/0002-workflow-and-delivery.md)). Use the [M1 checklist](../milestone-1.md) for the starter and the [M2 checklist](../milestone-2.md) for the expanded scope.
 

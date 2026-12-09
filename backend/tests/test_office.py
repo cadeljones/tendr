@@ -189,20 +189,15 @@ async def test_office_keeps_last_staff_with_access(api, postgres):
 
 
 @pytest.mark.anyio
-async def test_patient_directory_scope_and_reassignment_preserve_submitted_case(api, postgres):
-    outside_provider = f"outside-{uuid4().hex}"
-    issue_temporary(outside_provider, "provider", "other-office")
-    async with api() as staff, api() as outside, api() as provider, api() as replacement:
+async def test_all_office_providers_can_submit_for_the_same_patient(api, postgres):
+    async with api() as staff, api() as outside, api() as provider, api() as peer:
         headers = await sign_in(staff, "triager")
         outside_headers = await sign_in(outside, "triager2")
         submit_headers = await sign_in(provider, "provider")
-        await sign_in(replacement, "provider2")
+        peer_headers = await sign_in(peer, "provider2")
 
         seeded = await staff.get(f"{OFFICE}/patients")
-        assert {patient["id"]: patient["providerIds"] for patient in seeded.json()}.items() >= {
-            "demo-patient": ["provider"],
-            "other-patient": ["provider2"],
-        }.items()
+        assert {patient["id"] for patient in seeded.json()} >= {"demo-patient", "other-patient"}
         assert (await provider.get(f"{OFFICE}/patients")).status_code == 403
         created = await staff.post(
             f"{OFFICE}/patients", headers=headers, json={"name": " Synthetic Office Patient "}
@@ -210,66 +205,66 @@ async def test_patient_directory_scope_and_reassignment_preserve_submitted_case(
         assert created.status_code == 200, created.text
         patient = created.json()
         target = patient["id"]
-        assert patient == {"id": target, "name": "Synthetic Office Patient", "providerIds": []}
-        assignment = f"{OFFICE}/patients/{target}/assignments"
+        assert patient == {"id": target, "name": "Synthetic Office Patient"}
         assert patient in (await staff.get(f"{OFFICE}/patients")).json()
         assert target not in {
             item["id"] for item in (await outside.get(f"{OFFICE}/patients")).json()
         }
+        outside_patient = await outside.post(
+            f"{OFFICE}/patients", headers=outside_headers, json={"name": "Another Office Patient"}
+        )
+        assert outside_patient.status_code == 200
+        outside_id = outside_patient.json()["id"]
+        for client in (provider, peer):
+            visible = (await client.get("/api/patients")).json()
+            assert patient in visible
+            assert outside_id not in {item["id"] for item in visible}
+
+        payload = {
+            "patientId": target,
+            "observations": "Synthetic",
+            "vitals": {"pulse": 80, "bloodPressure": "120/80"},
+            "attachmentIds": [],
+        }
+        for author, csrf, colleague in (
+            (provider, submit_headers, peer),
+            (peer, peer_headers, provider),
+        ):
+            report = await author.post(
+                "/api/reports", headers=csrf, json=payload | {"idempotencyKey": str(uuid4())}
+            )
+            assert report.status_code == 200, report.text
+            report_id = report.json()["id"]
+            assert (await colleague.get(f"/api/reports/{report_id}")).status_code == 404
+            assert (await staff.get(f"/api/triage/{report_id}")).status_code == 200
+            assert (await outside.get(f"/api/triage/{report_id}")).status_code == 404
         assert (
-            await outside.post(assignment, headers=outside_headers, json={"providerIds": []})
+            await provider.post(
+                "/api/reports",
+                headers=submit_headers,
+                json=payload | {"patientId": outside_id, "idempotencyKey": str(uuid4())},
+            )
         ).status_code == 404
-
-        assigned = await staff.post(
-            assignment, headers=headers, json={"providerIds": ["provider", "provider"]}
-        )
-        assert assigned.status_code == 200, assigned.text
-        assert assigned.json() == patient | {"providerIds": ["provider"]}
-        outside_id = next(
-            row["id"]
-            for row in (await outside.get(f"{OFFICE}/staff")).json()
-            if row["username"] == outside_provider
-        )
-        for invalid in (outside_id, "triager", "unknown-provider"):
-            assert (
-                await staff.post(
-                    assignment, headers=headers, json={"providerIds": ["provider2", invalid]}
-                )
-            ).status_code == 404
-        assert assigned.json() in (await staff.get(f"{OFFICE}/patients")).json()
-
-        report = await provider.post(
-            "/api/reports",
-            headers=submit_headers,
-            json={
-                "idempotencyKey": str(uuid4()),
-                "patientId": target,
-                "observations": "Synthetic",
-                "vitals": {"pulse": 80, "bloodPressure": "120/80"},
-                "attachmentIds": [],
-            },
-        )
-        assert report.status_code == 200, report.text
-        location = f"/api/triage/{report.json()['id']}"
         assert (
-            await staff.post(assignment, headers=headers, json={"providerIds": ["provider2"]})
-        ).json() == patient | {"providerIds": ["provider2"]}
-        assert target not in {item["id"] for item in (await provider.get("/api/patients")).json()}
-        assert target in {item["id"] for item in (await replacement.get("/api/patients")).json()}
-        assert (await staff.get(location)).status_code == 200
-        assert (await outside.get(location)).status_code == 404
-        assert (
-            await staff.post(assignment, headers=headers, json={"providerIds": []})
-        ).json() == patient
+            await provider.post(
+                "/api/uploads",
+                headers=submit_headers,
+                json={
+                    "patientId": outside_id,
+                    "filename": "sample.mp4",
+                    "contentType": "video/mp4",
+                    "size": 1024,
+                },
+            )
+        ).status_code == 404
 
 
 def test_office_routines_check_context_and_keep_table_and_service_grants_narrow(postgres):
     for statement, state in (
         ("SELECT * FROM public.office_staff()", "PT403"),
         ("SELECT public.office_scope(false)", "42501"),
-        ("SELECT * FROM public.office_patients", "42501"),
+        ("INSERT INTO public.office_patients VALUES ('demo-office', 'demo-patient')", "42501"),
         ("UPDATE public.users SET active = false", "42501"),
-        ("UPDATE public.assignments SET active = false", "42501"),
     ):
         with engine().begin() as db, pytest.raises(DBAPIError) as failure:
             db.execute(text(statement))
@@ -282,7 +277,7 @@ def test_office_routines_check_context_and_keep_table_and_service_grants_narrow(
     ):
         with engine().begin() as db, pytest.raises(DBAPIError) as failure:
             scope(db, actor)
-            db.execute(text("SELECT * FROM public.office_patients(NULL)"))
+            db.execute(text("SELECT * FROM public.office_patients()"))
         assert getattr(failure.value.orig, "sqlstate", None) == "PT403"
 
     with engine().connect() as db:

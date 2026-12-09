@@ -28,9 +28,6 @@ export function OfficeSettings({ session }: { session: Session }) {
     id: string;
     operation: "reset" | "revoke";
   }>();
-  const activeProviders = staff.data?.filter(
-    ({ active, role }) => active && role === "provider",
-  );
   const csrf = session.csrfToken;
 
   async function submit(operation: () => Promise<OfficeResult>) {
@@ -229,6 +226,9 @@ export function OfficeSettings({ session }: { session: Session }) {
           aria-label="Office patients"
         >
           <h3 className="font-semibold">Patients</h3>
+          <p className="text-sm text-slate-600">
+            All providers in this office can submit reports for these patients.
+          </p>
           <form
             className="grid gap-2 rounded-lg bg-slate-50 p-3"
             onSubmit={(event) => {
@@ -266,64 +266,9 @@ export function OfficeSettings({ session }: { session: Session }) {
                   key={patient.id}
                   className="grid gap-2 border-t border-slate-200 pt-2"
                 >
-                  <h4 className="break-words font-semibold">{patient.name}</h4>
-                  {activeProviders && (
-                    <form
-                      key={JSON.stringify([
-                        patient.providerIds,
-                        activeProviders.map(({ id }) => id),
-                      ])}
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        const selected = new FormData(
-                          event.currentTarget,
-                        ).getAll("provider");
-                        const providerIds = activeProviders
-                          .filter(({ id }) => selected.includes(id))
-                          .map(({ id }) => id);
-                        void submit(async () => {
-                          await api.assignPatient(
-                            patient.id,
-                            { providerIds },
-                            csrf,
-                          );
-                          return `Updated providers for ${patient.name}.`;
-                        });
-                      }}
-                    >
-                      <fieldset className="grid gap-2">
-                        <legend className="text-sm font-medium">
-                          Active providers for {patient.name}
-                        </legend>
-                        {activeProviders.length === 0 && (
-                          <p className="text-sm">No active providers.</p>
-                        )}
-                        {activeProviders.map(({ id, username }) => (
-                          <label
-                            key={id}
-                            className="flex items-center gap-2 font-normal"
-                          >
-                            <input
-                              className="w-auto"
-                              type="checkbox"
-                              name="provider"
-                              value={id}
-                              defaultChecked={patient.providerIds.includes(id)}
-                            />{" "}
-                            {username}
-                          </label>
-                        ))}
-                        <Button
-                          type="submit"
-                          variant="secondary"
-                          className="justify-self-start"
-                          aria-label={`Save providers for ${patient.name}`}
-                        >
-                          Save providers
-                        </Button>
-                      </fieldset>
-                    </form>
-                  )}
+                  <span className="break-words font-semibold">
+                    {patient.name}
+                  </span>
                 </li>
               ))}
             </ul>

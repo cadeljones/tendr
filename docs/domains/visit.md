@@ -2,7 +2,7 @@
 
 ## Submit a report
 
-The provider signs in and selects an assigned patient. The server resolves office routing and enforces [access rules](../decisions/0001-access.md). Text and vitals reach triage even while declared media are pending. A retry with the same key must not create another report, case, or submission event.
+The provider signs in and selects any patient in their office's directory. The server checks office membership and routes the report to that office; providers can read only their own reports. See [access rules](../decisions/0001-access.md). Text and vitals reach triage even while declared media are pending. A retry with the same key must not create another report, case, or submission event.
 
 ## Amend a report
 

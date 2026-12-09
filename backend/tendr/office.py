@@ -42,11 +42,7 @@ class NewPatient(Contract):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 
 
-class Assignments(Contract):
-    providerIds: list[Identifier]
-
-
-class OfficePatient(Assignments):
+class OfficePatient(Contract):
     id: str
     name: str
 
@@ -115,22 +111,11 @@ def revoke_staff(id: Identifier, identity: Triager) -> None:
 def list_patients(identity: Triager) -> list[OfficePatient]:
     return [
         OfficePatient.model_validate(row)
-        for row in query(identity[0], "SELECT * FROM public.office_patients(NULL)")
+        for row in query(identity[0], "SELECT * FROM public.office_patients()")
     ]
 
 
 @router.post("/patients")
 def create_patient(body: NewPatient, identity: Triager) -> OfficePatient:
     [row] = query(identity[0], "SELECT * FROM public.office_create_patient(:name)", name=body.name)
-    return OfficePatient.model_validate(row)
-
-
-@router.post("/patients/{id}/assignments")
-def replace_assignments(id: Identifier, body: Assignments, identity: Triager) -> OfficePatient:
-    [row] = query(
-        identity[0],
-        "SELECT * FROM public.office_assign_patient(:target, CAST(:providers AS text[]))",
-        target=id,
-        providers=body.providerIds,
-    )
     return OfficePatient.model_validate(row)
