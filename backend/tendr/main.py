@@ -8,9 +8,11 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
-from tendr import events, media, reports, security
+from tendr import events, media, office, reports, security
 from tendr.contracts import (
+    Amendment,
     Attachment,
+    Claim,
     Complete,
     DisposeMedia,
     Flag,
@@ -108,6 +110,21 @@ def submit_report(body: Submission, identity: Provider) -> Report:
     return reports.submit(*identity, body)
 
 
+@api.get("/reports/{report_id}")
+def report_detail(report_id: str, identity: Provider) -> Report:
+    return reports.get_report(*identity, report_id, read=True)
+
+
+@api.get("/reports/{report_id}/versions")
+def report_versions(report_id: str, identity: Provider) -> list[Report]:
+    return reports.list_versions(*identity, report_id)
+
+
+@api.post("/reports/{report_id}/amend")
+def amend_report(report_id: str, body: Amendment, identity: Provider) -> Report:
+    return reports.amend(*identity, report_id, body)
+
+
 @api.post("/uploads")
 def create_upload(body: UploadRequest, identity: Provider) -> Upload:
     return media.create_upload(*identity, body)
@@ -141,6 +158,16 @@ def triage_list(identity: Triager) -> list[Report]:
 @api.get("/triage/{report_id}")
 def triage_detail(report_id: str, identity: Triager) -> Report:
     return reports.get_report(*identity, report_id, read=True)
+
+
+@api.get("/triage/{report_id}/versions")
+def triage_versions(report_id: str, identity: Triager) -> list[Report]:
+    return reports.list_versions(*identity, report_id)
+
+
+@api.post("/triage/{report_id}/claim")
+def claim_case(report_id: str, body: Claim, identity: Triager) -> Report:
+    return reports.claim(*identity, report_id, body)
 
 
 @api.post("/triage/{report_id}/review")
@@ -180,3 +207,4 @@ async def event_stream(request: Request) -> StreamingResponse:
 
 
 app.include_router(api)
+app.include_router(office.router)

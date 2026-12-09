@@ -16,5 +16,8 @@
 
 :{$TENDR_STORAGE_PORT} {
 	# Preserve the browser Host to keep S3 signatures valid.
-	reverse_proxy storage:8333
+	reverse_proxy storage:8333 {
+		header_up -Cookie
+		header_down -Set-Cookie
+	}
 }

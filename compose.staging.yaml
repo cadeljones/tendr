@@ -1,0 +1,37 @@
+# Synthetic-data rehearsal only. See docs/staging.md.
+services:
+  api-replica:
+    extends:
+      file: compose.yaml
+      service: api
+
+  staging-gateway:
+    build:
+      context: ./frontend
+      target: staging
+    image: tendr-staging-gateway:local
+    environment:
+      TENDR_HTTP_PORT: ${TENDR_HTTP_PORT:?set staging HTTP port}
+      TENDR_STORAGE_PORT: ${TENDR_STORAGE_PORT:?set staging storage port}
+    ports:
+      - 127.0.0.1:${TENDR_HTTP_PORT}:${TENDR_HTTP_PORT}
+      - 127.0.0.1:${TENDR_STORAGE_PORT}:${TENDR_STORAGE_PORT}
+    volumes:
+      - ./infra/Caddyfile.staging:/etc/caddy/Caddyfile:ro
+    depends_on:
+      api: {condition: service_healthy}
+      api-replica: {condition: service_healthy}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          wget -q -O /dev/null http://127.0.0.1:$$TENDR_HTTP_PORT/provider/ &&
+          wget -q -O /dev/null http://127.0.0.1:$$TENDR_HTTP_PORT/triage/ &&
+          wget -q -O /dev/null http://127.0.0.1:$$TENDR_HTTP_PORT/api/health
+      interval: 2s
+      retries: 40
+
+  e2e:
+    network_mode: service:staging-gateway
+    depends_on: !override
+      staging-gateway: {condition: service_healthy}

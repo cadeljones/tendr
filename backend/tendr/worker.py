@@ -1,11 +1,10 @@
-"""Validate media without transcoding. Docs: docs/decisions/0002-workflow-and-delivery.md."""
+"""Validate media and publish playback derivatives. Docs: docs/domains/visit.md."""
 
-import json
 import logging
-import subprocess
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
-from tempfile import NamedTemporaryFile
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from typing import Literal
 
@@ -18,6 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from tendr import storage
 from tendr.broker import JOBS, broker
 from tendr.db import engine, lock
+from tendr.media_formats import FORMATS, MAX_BYTES, convert_media, verify_mp4
 from tendr.schema import outbox, uploads
 from tendr.security import audit_action
 
@@ -39,88 +39,6 @@ WORK_COLUMNS = tuple(
 LEASE = timedelta(minutes=5)
 MAX_ATTEMPTS = 5
 Result = Literal["ready", "failed", "abandoned", "retry"]
-
-
-def verify_mp4(filename: str) -> bool:
-    with open(filename, "rb") as media:
-        if media.read(12)[4:8] != b"ftyp":
-            return False
-    try:
-        probe = subprocess.run(
-            [
-                "ffprobe",
-                "-v",
-                "error",
-                "-protocol_whitelist",
-                "file",
-                "-f",
-                "mov",
-                "-show_entries",
-                "format=duration:stream=codec_type,codec_name,pix_fmt,width,height",
-                "-of",
-                "json",
-                filename,
-            ],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
-        metadata = json.loads(probe.stdout)
-        streams = metadata["streams"]
-        video = [item for item in streams if item["codec_type"] == "video"]
-        audio = [item for item in streams if item["codec_type"] == "audio"]
-        if (
-            len(video) != 1
-            or len(audio) > 1
-            or len(streams) != len(video) + len(audio)
-            or any(item["codec_name"] != "aac" for item in audio)
-            or not (0 < float(metadata["format"]["duration"]) <= 120)
-        ):
-            return False
-        track = video[0]
-        if (
-            track["codec_name"] != "h264"
-            or track["pix_fmt"] != "yuv420p"
-            or not (0 < track["width"] <= 1920 and 0 < track["height"] <= 1920)
-        ):
-            return False
-        subprocess.run(
-            [
-                "ffmpeg",
-                "-nostdin",
-                "-v",
-                "error",
-                "-xerror",
-                "-protocol_whitelist",
-                "file",
-                "-threads",
-                "2",
-                "-f",
-                "mov",
-                "-i",
-                filename,
-                "-map",
-                "0:v:0",
-                "-map",
-                "0:a?",
-                "-f",
-                "null",
-                "-",
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=True,
-            timeout=45,
-        )
-    except (
-        subprocess.CalledProcessError,
-        subprocess.TimeoutExpired,
-        ValueError,
-        KeyError,
-        TypeError,
-    ):
-        return False
-    return True
 
 
 def claim(upload_id: str) -> RowMapping | None:
@@ -154,27 +72,48 @@ def process(row: RowMapping) -> Result:
     if row.status == "uploading":
         storage.abort(location, row.storage_upload_id)
         return "abandoned"
+    if not 0 < row.size <= MAX_BYTES:
+        return "failed"
     info = storage.head(location)
     if info is None:
         storage.complete(location, row.storage_upload_id, row.completed_parts)
         info = storage.head(location)
         if info is None:
             return "retry"
-    if info["ContentLength"] != row.size or info["ContentType"] != "video/mp4":
+    declared_suffix = storage.original_extension(info)
+    legacy = declared_suffix is None and info.get("ContentType") == storage.LEGACY_TYPE
+    suffix = ".mp4" if legacy else declared_suffix or ""
+    file_format = FORMATS.get(suffix)
+    if info["ContentLength"] != row.size or file_format is None:
         return "failed"
-    stored = storage.client().get_object(**location)
-    with closing(stored["Body"]) as body, NamedTemporaryFile(suffix=".mp4") as media:
-        remaining = row.size
-        started = monotonic()
-        for chunk in body.iter_chunks(256 * 1024):
-            if monotonic() - started > 60:
-                return "retry"
-            remaining -= len(chunk)
-            if remaining < 0:
-                return "failed"
-            media.write(chunk)
-        media.flush()
-        return "ready" if remaining == 0 and verify_mp4(media.name) else "failed"
+    with TemporaryDirectory() as directory:
+        source = Path(directory) / f"original{suffix}"
+        output = Path(directory) / f"playback{file_format.output_extension}"
+        stored = storage.client().get_object(**location)
+        with closing(stored["Body"]) as body, source.open("wb") as media:
+            remaining = row.size
+            started = monotonic()
+            for chunk in body.iter_chunks(256 * 1024):
+                if monotonic() - started > 60:
+                    return "retry"
+                remaining -= len(chunk)
+                if remaining < 0:
+                    return "failed"
+                media.write(chunk)
+        if remaining != 0:
+            return "failed"
+        if legacy:
+            return "ready" if verify_mp4(str(source)) else "failed"
+        if not convert_media(source, output, file_format):
+            return "failed"
+        with output.open("rb") as body:
+            storage.client().put_object(
+                **storage.derivative(location, file_format.output_extension),
+                Body=body,
+                ContentType=file_format.output_type,
+                ContentLength=output.stat().st_size,
+            )
+        return "ready"
 
 
 def finish(row: RowMapping, result: Result) -> None:

@@ -11,6 +11,11 @@ export type SubmitReport = Schema["Submission"];
 export type Upload = Schema["Upload"];
 export type UploadStatus = Schema["UploadProgress"];
 
+export type Amendment = Schema["Amendment"];
+export type Claim = Schema["Claim"];
+export type Staff = Schema["Staff"];
+export type OfficePatient = Schema["OfficePatient"];
+
 export interface TriageActions {
   review: Schema["Review"];
   flag: Schema["Flag"];
@@ -81,15 +86,13 @@ export const api = {
   reports: () => request<Report[]>("/reports"),
   submitReport: (body: SubmitReport, csrf: string) =>
     request<Report>("/reports", body, csrf),
-  createUpload: (
-    body: {
-      patientId: string;
-      filename: string;
-      contentType: "video/mp4";
-      size: number;
-    },
-    csrf: string,
-  ) => request<Upload>("/uploads", body, csrf),
+  providerReport: (id: string) => request<Report>(`/reports/${segment(id)}`),
+  providerVersions: (id: string) =>
+    request<Report[]>(`/reports/${segment(id)}/versions`),
+  amend: (id: string, body: Amendment, csrf: string) =>
+    request<Report>(`/reports/${segment(id)}/amend`, body, csrf),
+  createUpload: (body: Schema["UploadRequest"], csrf: string) =>
+    request<Upload>("/uploads", body, csrf),
   uploadStatus: (id: string) =>
     request<UploadStatus>(`/uploads/${segment(id)}`),
   signPart: (id: string, partNumber: number, csrf: string) =>
@@ -104,10 +107,30 @@ export const api = {
     request<{ url: string }>(`/attachments/${segment(id)}/playback`),
   triage: () => request<Report[]>("/triage"),
   triageReport: (id: string) => request<Report>(`/triage/${segment(id)}`),
+  triageVersions: (id: string) =>
+    request<Report[]>(`/triage/${segment(id)}/versions`),
+  claim: (id: string, body: Claim, csrf: string) =>
+    request<Report>(`/triage/${segment(id)}/claim`, body, csrf),
   triageAction: <Action extends keyof TriageActions>(
     id: string,
     action: Action,
     body: TriageActions[Action],
     csrf: string,
   ) => request<Report>(`/triage/${segment(id)}/${action}`, body, csrf),
+  officeStaff: () => request<Staff[]>("/office/staff"),
+  createStaff: (body: Schema["NewStaff"], csrf: string) =>
+    request<Schema["IssuedStaff"]>("/office/staff", body, csrf),
+  resetStaff: (id: string, csrf: string) =>
+    request<Schema["Handoff"]>(`/office/staff/${segment(id)}/reset`, {}, csrf),
+  revokeStaff: (id: string, csrf: string) =>
+    request<void>(`/office/staff/${segment(id)}/revoke`, {}, csrf),
+  officePatients: () => request<OfficePatient[]>("/office/patients"),
+  createPatient: (body: Schema["NewPatient"], csrf: string) =>
+    request<OfficePatient>("/office/patients", body, csrf),
+  assignPatient: (id: string, body: Schema["Assignments"], csrf: string) =>
+    request<OfficePatient>(
+      `/office/patients/${segment(id)}/assignments`,
+      body,
+      csrf,
+    ),
 };

@@ -40,10 +40,10 @@ case "${1:-}" in
       -e APP_ENV=test -e DEMO_MODE=true api uv run --no-sync pytest -q
     docker run --rm tendr-web:local npm test
     ;;
-  smoke|recovery)
+  smoke|recovery|m2)
     docker compose --profile test build api provider e2e
     docker compose up -d --wait --wait-timeout 150 gateway worker relay
     docker compose --profile test run --rm -T e2e npm exec --offline -- playwright test --grep "@$1"
     ;;
-  *) echo 'Usage: scripts/verify {check|test|smoke|recovery}' >&2; exit 2 ;;
+  *) echo 'Usage: scripts/verify {check|test|smoke|recovery|m2}' >&2; exit 2 ;;
 esac

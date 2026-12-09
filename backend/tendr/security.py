@@ -1,5 +1,6 @@
 """Opaque sessions and transaction identity. Docs: docs/decisions/0001-access.md."""
 
+import os
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import cache
@@ -18,10 +19,14 @@ from tendr.contracts import Login, Role, Session, User
 from tendr.db import demo_mode, engine, local_mode
 from tendr.schema import audit, login_limits, sessions, users
 
-COOKIE = "tendr_session"
+COOKIE = os.environ.get("TENDR_SESSION_COOKIE", "tendr_session")
 PASSWORDS = PasswordHasher()
 SESSION_TTL = timedelta(hours=12)
 SETUP_TTL = timedelta(minutes=15)
+
+
+def secure_cookie() -> bool:
+    return not local_mode() or os.environ.get("TENDR_PUBLIC_HTTPS") == "true"
 
 
 def digest(value: str) -> str:
@@ -155,7 +160,7 @@ def new_session(db: Connection, actor: Actor, response: Response) -> Session:
         token,
         max_age=int(ttl.total_seconds()),
         httponly=True,
-        secure=not local_mode(),
+        secure=secure_cookie(),
         samesite="strict",
         path="/api",
     )
@@ -252,5 +257,5 @@ def logout(db: Connection, actor: Actor, request: Request, response: Response) -
     db.execute(delete(sessions).where(sessions.c.token_hash == digest(request.cookies[COOKIE])))
     audit_action(db, actor.id, actor.office_id, actor.id, "logout")
     response.delete_cookie(
-        COOKIE, path="/api", secure=not local_mode(), httponly=True, samesite="strict"
+        COOKIE, path="/api", secure=secure_cookie(), httponly=True, samesite="strict"
     )

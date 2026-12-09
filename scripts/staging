@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+project=${TENDR_STAGE_PROJECT:-tendr-stage}
+if [[ ! $project =~ ^tendr-stage(-[a-z0-9]+)*$ ]]; then
+  echo 'Use tendr-stage or a distinct tendr-stage-* project name.' >&2
+  exit 2
+fi
+export TENDR_HTTP_PORT=${TENDR_HTTP_PORT:-18880}
+export TENDR_STORAGE_PORT=${TENDR_STORAGE_PORT:-18883}
+export TENDR_S3_PUBLIC_ENDPOINT=${TENDR_S3_PUBLIC_ENDPOINT:-http://localhost:$TENDR_STORAGE_PORT}
+export TENDR_BROWSER_ORIGINS=${TENDR_BROWSER_ORIGINS:-http://localhost:$TENDR_HTTP_PORT}
+export TENDR_SESSION_COOKIE=${TENDR_SESSION_COOKIE:-tendr_stage_session}
+if [[ $TENDR_BROWSER_ORIGINS == https://* ]]; then
+  export TENDR_PUBLIC_HTTPS=true
+fi
+compose=(docker compose -p "$project" -f compose.yaml -f compose.staging.yaml --profile test)
+
+checksums() {
+  if command -v sha256sum >/dev/null; then
+    sha256sum "$@"
+  else
+    shasum -a 256 "$@"
+  fi | awk '{print $1}'
+}
+
+case "${1:-}" in
+  up)
+    "${compose[@]}" up --build --wait --wait-timeout 150 staging-gateway worker relay
+    printf 'Staging origin: http://localhost:%s\n' "$TENDR_HTTP_PORT"
+    ;;
+  smoke)
+    "${compose[@]}" build e2e
+    "${compose[@]}" run --rm --no-deps -T e2e npm exec --offline -- playwright test --grep '@smoke|@recovery|@m2'
+    ;;
+  down)
+    "${compose[@]}" down
+    ;;
+  status)
+    "${compose[@]}" ps -a
+    ;;
+  backup)
+    snapshot=${2:?usage: scripts/staging backup NEW_SNAPSHOT_DIRECTORY}
+    mkdir -m 700 -- "$snapshot"
+    # No writes may cross the database/object snapshot boundary. Leave writers stopped.
+    "${compose[@]}" stop staging-gateway api api-replica worker relay storage
+    "${compose[@]}" exec -T postgres pg_dump -U tendr_local_admin -Fc tendr > "$snapshot/postgres.dump"
+    "${compose[@]}" run --rm --no-deps -T --user 0 --entrypoint tar storage \
+      -C /data -czf - . > "$snapshot/objects.tar.gz"
+    checksums "$snapshot/postgres.dump" "$snapshot/objects.tar.gz" > "$snapshot/checksums"
+    ;;
+  restore)
+    snapshot=${2:?usage: scripts/staging restore SNAPSHOT_DIRECTORY}
+    if [[ -n $(docker ps -aq --filter "label=com.docker.compose.project=$project") ||
+          -n $(docker volume ls -q --filter "label=com.docker.compose.project=$project") ]]; then
+      echo 'Restore requires a fresh TENDR_STAGE_PROJECT; existing projects are not overwritten.' >&2
+      exit 2
+    fi
+    diff -u "$snapshot/checksums" <(checksums "$snapshot/postgres.dump" "$snapshot/objects.tar.gz")
+    "${compose[@]}" up -d --wait --wait-timeout 120 postgres redis
+    "${compose[@]}" exec -T postgres pg_restore -U tendr_local_admin --exit-on-error -d tendr < "$snapshot/postgres.dump"
+    "${compose[@]}" run --rm --no-deps -T --user 0 --entrypoint tar storage \
+      -C /data -xzf - < "$snapshot/objects.tar.gz"
+    printf 'Restored %s. Run scripts/staging up with the same TENDR_STAGE_PROJECT.\n' "$project"
+    ;;
+  *) echo 'Usage: scripts/staging {up|smoke|status|down|backup DIR|restore DIR}' >&2; exit 2 ;;
+esac

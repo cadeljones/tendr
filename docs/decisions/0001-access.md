@@ -1,6 +1,6 @@
 # 0001: Access and office administration
 
-**Status:** Accepted. M1 uses seeded identities and a restricted CLI; the office-facing administration below is later v1 scope.
+**Status:** Accepted. M1 uses seeded identities and a restricted CLI; M2 adds [office-facing administration and assignments](../domains/office.md).
 
 ## V1 decision
 

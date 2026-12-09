@@ -274,6 +274,7 @@ export function Media({ attachment }: { attachment: Attachment }) {
   const playback = useMutation({
     mutationFn: () => api.playback(attachment.id),
   });
+  const isImage = attachment.kind === "image";
   return (
     <div className="grid justify-items-start gap-2 rounded-lg border border-slate-200 p-3">
       <p className="break-all font-medium">
@@ -289,19 +290,26 @@ export function Media({ attachment }: { attachment: Attachment }) {
             disabled={playback.isPending}
             onClick={() => playback.mutate()}
           >
-            Play video
+            {isImage ? "View photo" : "Play video"}
           </Button>
-          {playback.data && (
-            <video
-              key={playback.data.url}
-              aria-label={`Video: ${attachment.filename}`}
-              className="max-h-80 max-w-full"
-              src={playback.data.url}
-              controls
-              autoPlay
-              playsInline
-            />
-          )}
+          {playback.data &&
+            (isImage ? (
+              <img
+                alt={`Photo: ${attachment.filename}`}
+                className="max-h-80 max-w-full object-contain"
+                src={playback.data.url}
+              />
+            ) : (
+              <video
+                key={playback.data.url}
+                aria-label={`Video: ${attachment.filename}`}
+                className="max-h-80 max-w-full"
+                src={playback.data.url}
+                controls
+                autoPlay
+                playsInline
+              />
+            ))}
           <ErrorNotice error={playback.error} />
         </>
       )}

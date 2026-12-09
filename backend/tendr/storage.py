@@ -11,6 +11,9 @@ from botocore.exceptions import ClientError
 PART_SIZE = 5 * 1024 * 1024
 URL_TTL = 300
 PREFIX = "tendr-media/"
+ORIGINAL_TYPE = "application/octet-stream"
+LEGACY_TYPE = "video/mp4"
+ORIGINAL_EXTENSION = "tendr-original-extension"
 
 
 class StoragePart(TypedDict):
@@ -42,14 +45,26 @@ def client(public: bool = False):
 
 
 def path(office: str, provider: str, upload_id: str) -> dict[str, str]:
+    """Keep the M1 key for originals; the suffix is not a format assertion."""
     return {
         "Bucket": os.environ["S3_BUCKET"],
         "Key": f"{PREFIX}{office}/{provider}/{upload_id}.mp4",
     }
 
 
-def create(location: dict[str, str]) -> str:
-    return client().create_multipart_upload(**location, ContentType="video/mp4")["UploadId"]
+def derivative(original: dict[str, str], extension: str) -> dict[str, str]:
+    return {**original, "Key": f"{original['Key'].rsplit('.', 1)[0]}/playback{extension}"}
+
+
+def create(location: dict[str, str], extension: str) -> str:
+    """Persist the server-selected suffix independently of the original's MIME label."""
+    return client().create_multipart_upload(
+        **location, ContentType=ORIGINAL_TYPE, Metadata={ORIGINAL_EXTENSION: extension}
+    )["UploadId"]
+
+
+def original_extension(info: dict) -> str | None:
+    return info.get("Metadata", {}).get(ORIGINAL_EXTENSION)
 
 
 def parts(location: dict[str, str], multipart_id: str) -> list[StoragePart]:

@@ -88,6 +88,8 @@ services:
     environment:
       <<: *runtime
       DEMO_MODE: "true"
+      TENDR_SESSION_COOKIE: ${TENDR_SESSION_COOKIE:-tendr_session}
+      TENDR_PUBLIC_HTTPS: ${TENDR_PUBLIC_HTTPS:-false}
       DATABASE_URL: postgresql+psycopg://tendr_api:tendr-local-api@postgres/tendr
     command: [uv, run, --no-sync, uvicorn, tendr.main:app, --host, 0.0.0.0, --port, "8000"]
     depends_on:

@@ -10,6 +10,8 @@ import {
   Panel,
   useLiveUpdates,
 } from "@tendr/shared/ui";
+import { CaseAssignment, CaseHistory, VersionHistory } from "./case-details";
+import { OfficeSettings } from "./office";
 
 const queueKey = ["triage", "queue"];
 const reportKey = (id: string) => ["triage", "report", id];
@@ -21,69 +23,142 @@ type Notes = {
 };
 const emptyNotes: Notes = { flag: "", followUp: "", dispositions: {} };
 
+function readyIds(report: Report) {
+  return report.attachments
+    .filter(({ status }) => status === "ready")
+    .map(({ id }) => id);
+}
+
+function reviewed(report: Report, attachmentIds = readyIds(report)) {
+  return (
+    report.reviewedVersion === report.version &&
+    report.reviewedAttachmentIds.length === attachmentIds.length &&
+    attachmentIds.every((id) => report.reviewedAttachmentIds.includes(id))
+  );
+}
+
 export function Triage({ session }: { session: Session }) {
   const client = useQueryClient();
   const queue = useQuery({ queryKey: queueKey, queryFn: api.triage });
   const live = useLiveUpdates("triage");
   const [selected, setSelected] = useState<string>();
   const [drafts, setDrafts] = useState<Record<string, Notes>>({});
-  const selectedId =
-    queue.data?.find(({ id }) => id === selected)?.id ?? queue.data?.[0]?.id;
+  const [office, setOffice] = useState(false);
+  const [reviewFilter, setReviewFilter] = useState("all");
+  const [assignmentFilter, setAssignmentFilter] = useState("all");
+  const visibleReports = queue.data?.filter(
+    (report) =>
+      (reviewFilter !== "high-risk" || Boolean(report.flagReason)) &&
+      (reviewFilter !== "awaiting-review" || !reviewed(report)) &&
+      (assignmentFilter !== "mine" || report.assigneeId === session.user.id),
+  );
+  const selectedReport =
+    visibleReports?.find(({ id }) => id === selected) ?? visibleReports?.[0];
+  const selectedId = selectedReport?.id;
 
   return (
-    <div className="grid items-start gap-5 lg:grid-cols-[2fr_3fr]">
-      <Panel className="grid gap-3">
-        <h2 className="text-xl font-semibold">Triage queue</h2>
-        <LiveStatus state={live} />
-        {live === "paused" && (
-          <Button
-            variant="secondary"
-            className="justify-self-start"
-            onClick={() =>
-              void client.invalidateQueries({ queryKey: ["triage"] })
-            }
-          >
-            Refresh queue
-          </Button>
-        )}
-        <ErrorNotice error={queue.error} />
-        {queue.isPending && <p role="status">Loading triage queue…</p>}
-        {queue.data?.length === 0 && <p>No reports in the queue yet.</p>}
-        <ul className="grid gap-2">
-          {queue.data?.map((report) => (
-            <li key={report.id}>
+    <div className="grid gap-4">
+      <Button
+        variant="secondary"
+        className="justify-self-start"
+        aria-expanded={office}
+        onClick={() => setOffice((previous) => !previous)}
+      >
+        {office ? "Back to triage queue" : "Office settings"}
+      </Button>
+      {office ? (
+        <OfficeSettings session={session} />
+      ) : (
+        <div className="grid items-start gap-5 lg:grid-cols-[2fr_3fr]">
+          <Panel className="grid gap-3">
+            <h2 className="text-xl font-semibold">Triage queue</h2>
+            <LiveStatus state={live} />
+            {live === "paused" && (
               <Button
                 variant="secondary"
-                aria-pressed={selectedId === report.id}
-                className="grid w-full gap-1 text-left aria-pressed:border-teal-800 aria-pressed:bg-teal-50"
-                onClick={() => setSelected(report.id)}
+                className="justify-self-start"
+                onClick={() =>
+                  void client.invalidateQueries({ queryKey: ["triage"] })
+                }
               >
-                <span>{report.patientName}</span>
-                <span className="text-sm font-normal text-slate-600">
-                  {report.followUpOutcome
-                    ? "Follow-up complete"
-                    : report.flagReason
-                      ? "High risk"
-                      : `Report version ${report.version}`}
-                </span>
+                Refresh queue
               </Button>
-            </li>
-          ))}
-        </ul>
-      </Panel>
-      {selectedId && (
-        <CasePanel
-          key={selectedId}
-          id={selectedId}
-          session={session}
-          notes={drafts[selectedId] ?? emptyNotes}
-          updateNotes={(updater) => {
-            setDrafts((previous) => ({
-              ...previous,
-              [selectedId]: updater(previous[selectedId] ?? emptyNotes),
-            }));
-          }}
-        />
+            )}
+            <ErrorNotice error={queue.error} />
+            {queue.isPending && <p role="status">Loading triage queue…</p>}
+            {queue.data?.length === 0 && <p>No reports in the queue yet.</p>}
+            <div className="grid grid-cols-2 gap-2">
+              <label>
+                Queue status
+                <select
+                  value={reviewFilter}
+                  onChange={(event) => setReviewFilter(event.target.value)}
+                >
+                  <option value="all">All statuses</option>
+                  <option value="high-risk">High risk</option>
+                  <option value="awaiting-review">Awaiting review</option>
+                </select>
+              </label>
+              <label>
+                Queue assignment
+                <select
+                  value={assignmentFilter}
+                  onChange={(event) => setAssignmentFilter(event.target.value)}
+                >
+                  <option value="all">All cases</option>
+                  <option value="mine">Mine</option>
+                </select>
+              </label>
+            </div>
+            {!!queue.data?.length && visibleReports?.length === 0 && (
+              <p>No cases match these filters.</p>
+            )}
+            <ul className="grid gap-2">
+              {visibleReports?.map((report) => (
+                <li key={report.id}>
+                  <Button
+                    variant="secondary"
+                    aria-pressed={selectedId === report.id}
+                    className="grid w-full gap-1 text-left aria-pressed:border-teal-800 aria-pressed:bg-teal-50"
+                    onClick={() => setSelected(report.id)}
+                  >
+                    <span>{report.patientName}</span>
+                    <span className="text-sm font-normal text-slate-600">
+                      {report.followUpOutcome
+                        ? "Follow-up complete"
+                        : report.flagReason
+                          ? "High risk"
+                          : `Report version ${report.version}`}
+                    </span>
+                    <span className="text-sm font-normal text-slate-600">
+                      {report.assigneeUsername
+                        ? `Assigned to ${report.assigneeUsername}`
+                        : "Unassigned"}
+                      {report.version > 1 &&
+                        report.reviewedVersion !== report.version &&
+                        " · Amendment needs review"}
+                    </span>
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </Panel>
+          {selectedId && selectedReport && (
+            <CasePanel
+              key={selectedId}
+              id={selectedId}
+              queueVersion={selectedReport.version}
+              session={session}
+              notes={drafts[selectedId] ?? emptyNotes}
+              updateNotes={(updater) => {
+                setDrafts((previous) => ({
+                  ...previous,
+                  [selectedId]: updater(previous[selectedId] ?? emptyNotes),
+                }));
+              }}
+            />
+          )}
+        </div>
       )}
     </div>
   );
@@ -98,11 +173,13 @@ type ActionRequest = {
 
 function CasePanel({
   id,
+  queueVersion,
   session,
   notes,
   updateNotes,
 }: {
   id: string;
+  queueVersion: number;
   session: Session;
   notes: Notes;
   updateNotes: (updater: (notes: Notes) => Notes) => void;
@@ -116,7 +193,9 @@ function CasePanel({
     mutationFn: ({ action, body }: ActionRequest) =>
       api.triageAction(id, action, body, session.csrfToken),
     onSuccess: (report, submitted) => {
-      client.setQueryData<Report>(reportKey(id), report);
+      client.setQueryData<Report>(reportKey(id), (current) =>
+        current && current.version > report.version ? current : report,
+      );
       updateNotes((previous) => {
         if (
           submitted.action === "flag" &&
@@ -160,15 +239,16 @@ function CasePanel({
       </Panel>
     );
 
-  const readyAttachmentIds = report.attachments
-    .filter(({ status }) => status === "ready")
-    .map(({ id }) => id);
-  const isReviewed =
-    report.reviewedVersion === report.version &&
-    report.reviewedAttachmentIds.length === readyAttachmentIds.length &&
-    readyAttachmentIds.every((attachmentId) =>
-      report.reviewedAttachmentIds.includes(attachmentId),
-    );
+  const readyAttachmentIds = readyIds(report);
+  const isReviewed = reviewed(report, readyAttachmentIds);
+  const newerVersion = queueVersion > report.version;
+  const amended =
+    report.version > 1 && report.reviewedVersion !== report.version;
+  const newMedia = report.attachments.filter(
+    ({ id, status }) =>
+      status === "ready" && !report.reviewedAttachmentIds.includes(id),
+  );
+  const hasNewMedia = report.reviewedVersion != null && newMedia.length > 0;
 
   return (
     <Panel className="grid gap-5">
@@ -179,6 +259,8 @@ function CasePanel({
         </p>
       </div>
       <ErrorNotice error={detail.error} />
+      <CaseAssignment report={report} session={session} />
+      <VersionHistory report={report} />
       <section className="grid gap-2">
         <h3 className="font-semibold">Observations</h3>
         <p className="whitespace-pre-wrap break-words">{report.observations}</p>
@@ -195,7 +277,11 @@ function CasePanel({
       </section>
       {report.attachments.length > 0 && (
         <section className="grid gap-2">
-          <h3 className="font-semibold">Video attachments</h3>
+          <h3 className="font-semibold">
+            {report.attachments.some(({ kind }) => kind === "image")
+              ? "Attachments"
+              : "Video attachments"}
+          </h3>
           {report.attachments.map((attachment) => (
             <div key={attachment.id} className="grid gap-2">
               <Media attachment={attachment} />
@@ -203,7 +289,9 @@ function CasePanel({
                 attachment.status === "abandoned") && (
                 <details className="rounded-lg bg-slate-50 p-3">
                   <summary className="cursor-pointer">
-                    Record why this video won’t be reviewed
+                    Record why this{" "}
+                    {attachment.kind === "image" ? "image" : "video"} won’t be
+                    reviewed
                   </summary>
                   <form
                     className="mt-3 grid gap-2"
@@ -252,15 +340,26 @@ function CasePanel({
         </section>
       )}
       <section className="grid justify-items-start gap-2">
-        <p role="status">
-          {isReviewed
-            ? "Current report and available media reviewed."
-            : report.reviewedVersion === report.version
+        {(newerVersion || amended || !hasNewMedia) && (
+          <p role="status">
+            {newerVersion
+              ? "A newer report version is available. Refreshing report…"
+              : amended
+                ? `New amended version ${report.version} needs review.`
+                : isReviewed
+                  ? "Current report and available media reviewed."
+                  : "Report needs review."}
+          </p>
+        )}
+        {hasNewMedia && (
+          <p role="status">
+            {newMedia.every(({ kind }) => kind !== "image")
               ? "New video is ready to review."
-              : "Report needs review."}
-        </p>
+              : "New media is ready to review."}
+          </p>
+        )}
         <Button
-          disabled={action.isPending || isReviewed}
+          disabled={action.isPending || newerVersion || isReviewed}
           onClick={() =>
             action.mutate({
               action: "review",
@@ -312,8 +411,11 @@ function CasePanel({
         onSubmit={(event) => {
           event.preventDefault();
           const outcome = notes.followUp.trim();
-          if (outcome)
-            action.mutate({ action: "follow-up", body: { outcome } });
+          if (outcome && isReviewed && !newerVersion)
+            action.mutate({
+              action: "follow-up",
+              body: { outcome, version: report.version },
+            });
         }}
       >
         {report.lastOutreach && (
@@ -328,7 +430,7 @@ function CasePanel({
         )}
         {!isReviewed && (
           <p className="text-sm text-slate-600">
-            Review the current report and available video before completing
+            Review the current report and available media before completing
             follow-up.
           </p>
         )}
@@ -362,11 +464,12 @@ function CasePanel({
         <Button
           type="submit"
           className="justify-self-start"
-          disabled={action.isPending || !isReviewed}
+          disabled={action.isPending || newerVersion || !isReviewed}
         >
           Complete follow-up
         </Button>
       </form>
+      <CaseHistory report={report} />
     </Panel>
   );
 }

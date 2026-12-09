@@ -2,7 +2,7 @@
 
 Home care providers submit visit observations, vitals, and short clips. A primary care office triage team reviews reports, flags high-risk cases, and records follow-up.
 
-**Milestone 1** is a local, synthetic-data workflow for evaluating the architecture and contributor experience.
+**Tendr's local demo uses synthetic data.** Start with the M1 reference visit below, then see [M2](docs/milestone-2.md) for amendments, multi-file phone media, queue ownership, office onboarding, and the [staging rehearsal](docs/staging.md).
 
 ## Run the M1 demo
 
