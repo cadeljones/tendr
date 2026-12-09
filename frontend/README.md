@@ -16,11 +16,11 @@ From this directory run `npm ci`, `npm run check`, `npm test`, and `npm run buil
 The image and `.node-version` use Node 26.14.0, which is available while 26.15.0 is
 not. Update the Docker base tag and digest together once 26.15.0 is published.
 
-Generate the shared OpenAPI declarations with `npm run generate:api -- <schema-file-or-url>`
-and check them with `npm run check:api -- <schema-file-or-url>`. Both target
-`shared/src/schema.generated.ts`. Until a real schema is available, `shared/src/api.ts`
-uses the M1 response and request shapes directly; wire those types to the generated
-declarations once the backend schema lands.
+After an API contract change, run `docker compose build api` and `just openapi`
+from the repo root. This exports the FastAPI schema and regenerates
+`shared/src/schema.generated.ts`, which supplies the request and response types
+used by `shared/src/api.ts`. Commit the generated diff with the API change.
+`just check` verifies that the generated types match the backend schema.
 
 ## Integration assumptions
 
