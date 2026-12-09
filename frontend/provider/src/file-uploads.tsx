@@ -96,7 +96,17 @@ export function useFileUploads(
     setFiles((previous) => previous.filter((entry) => entry.id !== id));
   }
 
-  return { files, add, remove, retry: start };
+  function keepAsAdditions(latestIds: Set<string>) {
+    setFiles((previous) =>
+      previous.map((entry) =>
+        entry.replaces && !latestIds.has(entry.replaces)
+          ? { ...entry, replaces: undefined }
+          : entry,
+      ),
+    );
+  }
+
+  return { files, add, remove, retry: start, keepAsAdditions };
 }
 
 export function FileUploadRow({
@@ -111,7 +121,7 @@ export function FileUploadRow({
   onRemove?: () => void;
 }) {
   const { contentType } = describeFile(entry.file);
-  const kind = contentType?.startsWith("image/") ? "Image" : "Video";
+  const kind = contentType?.startsWith("image/") ? "Photo" : "Video";
   return (
     <li className="grid justify-items-start gap-2 rounded-lg bg-slate-50 p-3">
       <p className="break-all font-medium">{entry.file.name}</p>
@@ -119,7 +129,7 @@ export function FileUploadRow({
       {entry.state === "active" && (
         <p role="status">
           {entry.progress
-            ? `Uploading ${kind.toLowerCase()}: ${entry.progress.accepted} of ${entry.progress.total} parts accepted`
+            ? `Uploading ${kind.toLowerCase()}: ${Math.round((100 * entry.progress.accepted) / entry.progress.total)}% sent`
             : `Starting ${kind.toLowerCase()} upload…`}
         </p>
       )}
@@ -130,7 +140,7 @@ export function FileUploadRow({
       {entry.state === "paused" && (
         <>
           <p role="status">
-            {entry.declared ? "Upload paused." : "File not yet declared."}
+            {entry.declared ? "Upload paused." : "Couldn’t start this upload."}
           </p>
           <Button variant="secondary" onClick={onRetry}>
             Retry upload

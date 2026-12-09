@@ -532,6 +532,8 @@ export interface components {
              * @enum {string}
              */
             kind: "image" | "video";
+            /** Dispositionreason */
+            dispositionReason?: string | null;
         };
         /** Claim */
         Claim: {
@@ -540,8 +542,6 @@ export interface components {
             /** Expectedassigneeid */
             expectedAssigneeId: string | null;
         };
-        /** Complete */
-        Complete: Record<string, never>;
         /** CompletedPart */
         CompletedPart: {
             /** Partnumber */
@@ -630,13 +630,6 @@ export interface components {
              */
             role: "provider" | "triager";
         };
-        /** OfficePatient */
-        OfficePatient: {
-            /** Id */
-            id: string;
-            /** Name */
-            name: string;
-        };
         /** Outreach */
         Outreach: {
             /** Outcome */
@@ -651,6 +644,8 @@ export interface components {
         Password: {
             /** Password */
             password: string;
+            /** Currentpassword */
+            currentPassword?: string | null;
         };
         /** Patient */
         Patient: {
@@ -666,9 +661,19 @@ export interface components {
             /** Version */
             version: number;
             /** Patientid */
-            patientId?: string | null;
+            patientId: string;
             /** Patientname */
             patientName: string;
+            /**
+             * Submittedat
+             * Format: date-time
+             */
+            submittedAt: string;
+            /**
+             * Updatedat
+             * Format: date-time
+             */
+            updatedAt: string;
             /** Observations */
             observations: string;
             vitals: components["schemas"]["Vitals"];
@@ -953,7 +958,10 @@ export interface operations {
     };
     report_list_api_reports_get: {
         parameters: {
-            query?: never;
+            query?: {
+                offset?: number;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -967,6 +975,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Report"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -1211,7 +1228,9 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Complete"];
+                "application/json": {
+                    [key: string]: unknown;
+                };
             };
         };
         responses: {
@@ -1268,7 +1287,10 @@ export interface operations {
     };
     triage_list_api_triage_get: {
         parameters: {
-            query?: never;
+            query?: {
+                offset?: number;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1282,6 +1304,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Report"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -1706,7 +1737,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OfficePatient"][];
+                    "application/json": components["schemas"]["Patient"][];
                 };
             };
         };
@@ -1730,7 +1761,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OfficePatient"];
+                    "application/json": components["schemas"]["Patient"];
                 };
             };
             /** @description Validation Error */

@@ -9,8 +9,9 @@
 	redir /triage /triage/ 308
 	reverse_proxy /provider/* provider:5173
 	reverse_proxy /triage/* triage:5174
-	reverse_proxy /api/* api:8000 {
+	reverse_proxy /api/* tendr-ingress-api:8000 {
 		flush_interval -1
+		header_up X-Tendr-Client-IP {http.request.remote.host}
 	}
 }
 

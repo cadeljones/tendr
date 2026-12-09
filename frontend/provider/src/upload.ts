@@ -36,7 +36,8 @@ export function describeFile(file: File) {
     extension && Object.hasOwn(mediaTypes, extension)
       ? mediaTypes[extension as keyof typeof mediaTypes]
       : undefined;
-  if (!file.size) return { problem: "Choose a file that is not empty." };
+  if (!file.size)
+    return { problem: "This file is empty. Choose another video or photo." };
   if (file.size > 64 * 1024 * 1024)
     return { problem: "Choose a file no larger than 64 MiB." };
   if (filename.length > 255)
@@ -91,7 +92,10 @@ export async function transferFile({
   signal.throwIfAborted();
   const partSize = status?.partSize ?? upload.partSize;
   if (!Number.isSafeInteger(partSize) || partSize <= 0)
-    throw new ApiError(0, "The server returned an invalid upload part size.");
+    throw new ApiError(
+      0,
+      "The upload couldn’t start. Try again or pick another file.",
+    );
 
   const total = Math.ceil(file.size / partSize);
   const done = new Set(
@@ -114,7 +118,7 @@ export async function transferFile({
     if (!response.ok)
       throw new ApiError(
         0,
-        "File transfer paused. Retry to resume from accepted parts.",
+        "The upload paused. Retry to continue where it left off.",
       );
     done.add(partNumber);
     onProgress({ accepted: done.size, total });

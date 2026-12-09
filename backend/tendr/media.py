@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import HTTPException
-from sqlalchemy import insert, select, update
+from sqlalchemy import insert, select, text, update
 from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -20,12 +20,13 @@ from tendr.contracts import (
     UploadRequest,
 )
 from tendr.db import lock
-from tendr.media_formats import MAX_BYTES, extension, media_format
+from tendr.media_formats import extension, media_format
 from tendr.reports import attachment, office_patient
 from tendr.schema import outbox, report_media, reports, uploads
 from tendr.security import Actor, audit_action
 
 UPLOAD_TTL = timedelta(hours=1)
+MAX_IN_FLIGHT = 20
 
 
 def create_upload(db: Connection, actor: Actor, data: UploadRequest) -> Upload:
@@ -34,8 +35,9 @@ def create_upload(db: Connection, actor: Actor, data: UploadRequest) -> Upload:
     mime = data.contentType.partition(";")[0].strip().lower()
     if file_format is None or mime not in file_format.upload_types | {"", storage.ORIGINAL_TYPE}:
         raise HTTPException(422, "Upload filename or media type is not supported")
-    if not 0 < data.size <= MAX_BYTES:
-        raise HTTPException(422, "Attachment exceeds the upload size limit")
+    lock(db, f"media-quota:{actor.id}")
+    if db.execute(text("SELECT public.active_media_uploads()")).scalar_one() >= MAX_IN_FLIGHT:
+        raise HTTPException(429, "Too many uploads in progress")
     upload_id = str(uuid4())
     expires = datetime.now(UTC) + UPLOAD_TTL
     location = storage.path(patient.office_id, actor.id, upload_id)
@@ -91,6 +93,10 @@ def part_count(size: int) -> int:
     return (size + storage.PART_SIZE - 1) // storage.PART_SIZE
 
 
+def part_size(size: int, number: int) -> int:
+    return min(storage.PART_SIZE, size - (number - 1) * storage.PART_SIZE)
+
+
 def accepted_parts(row: RowMapping) -> list[storage.StoragePart]:
     location = storage.path(row.office_id, row.provider_id, row.id)
     try:
@@ -105,8 +111,7 @@ def accepted_parts(row: RowMapping) -> list[storage.StoragePart]:
             for part in parts
             if (
                 1 <= part["PartNumber"] <= part_count(row.size)
-                and part["Size"]
-                == min(storage.PART_SIZE, row.size - (part["PartNumber"] - 1) * storage.PART_SIZE)
+                and part["Size"] == part_size(row.size, part["PartNumber"])
                 and part["ETag"]
             )
         ),
@@ -146,6 +151,7 @@ def sign(db: Connection, actor: Actor, upload_id: str, part_number: int) -> Sign
             storage.path(row.office_id, row.provider_id, row.id),
             row.storage_upload_id,
             part_number,
+            part_size(row.size, part_number),
         )
     )
 

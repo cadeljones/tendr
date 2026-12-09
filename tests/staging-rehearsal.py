@@ -1,15 +1,18 @@
 """Run a synthetic, isolated staging upload/restart and paired restore rehearsal."""
 
 import hashlib
+import http.client
 import http.cookiejar
 import json
 import os
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
 from pathlib import Path
+from urllib.error import HTTPError
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,6 +61,24 @@ class Stage:
             **kwargs,
         )
 
+    def operator(self, *args):
+        return self.compose(
+            "run",
+            "--rm",
+            "--no-deps",
+            "-T",
+            "seed",
+            "uv",
+            "run",
+            "--no-sync",
+            "python",
+            "-m",
+            "tendr.cli",
+            *args,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
 
 class Api:
     def __init__(self, origin):
@@ -80,10 +101,105 @@ class Api:
             return json.load(response), response.headers
 
     def login(self, role):
-        session, _ = self.call(
-            "/auth/login", {"username": role, "password": f"{role}-demo-2026!"}
-        )
+        session, _ = self.call("/auth/login", credentials(role, f"{role}-demo-2026!"))
         self.csrf = session["csrfToken"]
+
+    def expect_denied(self, path, data=None):
+        try:
+            self.call(path, data)
+        except HTTPError as error:
+            assert error.code == 401, (error.code, path)
+        else:
+            raise AssertionError(
+                f"Restored authentication unexpectedly succeeded: {path}"
+            )
+
+
+def credentials(username, password):
+    return {"username": username, "password": password}
+
+
+REPLICAS = {
+    "tendr-ingress-api:8000": "api",
+    "tendr-ingress-api-replica:8000": "api-replica",
+}
+
+
+def verify_ingress(stage):
+    subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            f"{stage.project}_default",
+            "-v",
+            f"{stage.project}_tailscale-ingress:/run/tendr-tailnet:ro",
+            "-v",
+            f"{Path(__file__).resolve()}:/app/rehearsal.py:ro",
+            "--entrypoint",
+            "python",
+            "tendr-backend:local",
+            "/app/rehearsal.py",
+            "verify-ingress",
+            stage.env["TENDR_HTTP_PORT"],
+        ],
+        check=True,
+    )
+    print(
+        "Both replicas shared IP limits; Unix ingress kept clients distinct and TCP spoofing failed",
+        flush=True,
+    )
+
+
+class UnixHTTP(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect("/run/tendr-tailnet/http.sock")
+
+
+def attempt(connection, forwarded, supplied_client_ip=None):
+    headers = {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": forwarded,
+        "X-Tendr-Client-IP": supplied_client_ip or forwarded,
+        "Tailscale-User-Login": "forged@example.test",
+    }
+    connection.request(
+        "POST",
+        "/api/auth/login",
+        json.dumps(credentials(uuid4().hex, "incorrect")),
+        headers,
+    )
+    response = connection.getresponse()
+    response.read()
+    connection.close()
+    return response.status, response.getheader("X-Tendr-Replica")
+
+
+def verify_ingress_in_container(port):
+    def tcp():
+        return http.client.HTTPConnection("staging-gateway", port, timeout=10)
+
+    def tailnet():
+        return UnixHTTP("staging-gateway", timeout=10)
+
+    first, second = "100.64.0.10", "100.64.0.11"
+    seen = set()
+    for index in range(30):
+        status, replica = attempt(tailnet(), first)
+        assert status == 401, ("Unix ingress", index, status)
+        seen.add(replica)
+    assert seen == REPLICAS.keys(), seen
+    assert attempt(tailnet(), first, supplied_client_ip=second)[0] == 429
+    assert attempt(tailnet(), second, supplied_client_ip=first)[0] == 401
+    for index in range(30):
+        assert attempt(tcp(), f"192.0.2.{index + 1}")[0] == 401, ("TCP ingress", index)
+    assert attempt(tcp(), second)[0] == 429
+    assert (
+        attempt(http.client.HTTPConnection("api", 8000, timeout=10), second)[0] == 429
+    )
+    assert attempt(tailnet(), second)[0] == 401
 
 
 def upload_part(provider, upload, part, contents):
@@ -135,8 +251,9 @@ def rehearse(source, restored, snapshot):
     provider.login("provider")
     triage.login("triager")
     replicas = {provider.call("/health")[1]["X-Tendr-Replica"] for _ in range(4)}
-    assert replicas == {"api:8000", "api-replica:8000"}, replicas
+    assert replicas == REPLICAS.keys(), replicas
     print("Both API replicas handled requests", flush=True)
+    verify_ingress(source)
 
     upload, headers = provider.call(
         "/uploads",
@@ -147,14 +264,14 @@ def rehearse(source, restored, snapshot):
             "size": len(fixture),
         },
     )
-    first_replica = headers["X-Tendr-Replica"].split(":")[0]
+    first_replica = REPLICAS[headers["X-Tendr-Replica"]]
     upload_id, size = upload["id"], upload["partSize"]
     assert len(fixture) > size
     upload_part(provider, upload_id, 1, fixture[:size])
     source.compose("stop", first_replica, "worker")
     progress, headers = provider.call(f"/uploads/{upload_id}")
     assert [part["partNumber"] for part in progress["completedParts"]] == [1]
-    assert headers["X-Tendr-Replica"].split(":")[0] != first_replica
+    assert REPLICAS[headers["X-Tendr-Replica"]] != first_replica
     for offset in range(size, len(fixture), size):
         upload_part(
             provider, upload_id, offset // size + 1, fixture[offset : offset + size]
@@ -183,9 +300,49 @@ def rehearse(source, restored, snapshot):
         flush=True,
     )
 
+    accounts = {
+        username: source.operator(
+            "issue-temporary", username, "--role", "provider", "--office", "demo-office"
+        )
+        for username in ("snapshot-permanent", "snapshot-setup", "snapshot-unused")
+    }
+    permanent = "snapshot-password-2026!"
+    signed_in, setup = Api(source.origin), Api(source.origin)
+    for client, username in (
+        (signed_in, "snapshot-permanent"),
+        (setup, "snapshot-setup"),
+    ):
+        session, _ = client.call(
+            "/auth/login", credentials(username, accounts[username])
+        )
+        assert session["setupRequired"]
+        client.csrf = session["csrfToken"]
+    signed_in.call("/auth/password", {"password": permanent})
     source.stage("backup", snapshot)
+    source.operator("revoke", "snapshot-permanent")
+    replacement = source.operator("issue-temporary", "snapshot-unused")
     restored.stage("restore", snapshot)
     restored.stage("up")
+    for original in (triage, signed_in, setup):
+        restored_client = Api(restored.origin)
+        assert len(original.cookies) == 1
+        for cookie in original.cookies:
+            restored_client.cookies.set_cookie(cookie)
+        restored_client.expect_denied("/auth/session")
+        if original is setup:
+            restored_client.csrf = setup.csrf
+            restored_client.expect_denied("/auth/password", {"password": permanent})
+    attempts = [
+        *accounts.items(),
+        ("snapshot-permanent", permanent),
+        ("snapshot-unused", replacement),
+    ]
+    for username, secret in attempts:
+        Api(restored.origin).expect_denied("/auth/login", credentials(username, secret))
+    print(
+        "Restored neither old sessions nor permanent or temporary credentials",
+        flush=True,
+    )
     restored_triage = Api(restored.origin)
     restored_triage.login("triager")
     recovered, _ = restored_triage.call(f"/triage/{case['id']}")
@@ -199,6 +356,9 @@ def rehearse(source, restored, snapshot):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["verify-ingress"]:
+        verify_ingress_in_container(int(sys.argv[2]))
+        raise SystemExit
     source, restored = Stage(), Stage()
     try:
         with tempfile.TemporaryDirectory(prefix="tendr-staging-") as directory:

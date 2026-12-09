@@ -7,6 +7,7 @@ FastAPI → Postgres (sessions, reports, cases, job intent, audit, outbox)
 Outbox relay → Redis (live invalidations and worker jobs)
 Redis → API replicas → SSE → triage refetches through the authorized API
 Media worker ↔ private blob storage; worker commits results and outbox to Postgres
+Media worker ↔ private Unix socket ↔ non-root, networkless codec service
 ```
 
 Compose runs the full path. Caddy handles same-origin cookies, both Vite HMR paths, and unbuffered SSE. Browser uploads use a separately reachable signed storage endpoint with explicit CORS. See [access](decisions/0001-access.md) and [workflow and delivery](decisions/0002-workflow-and-delivery.md).

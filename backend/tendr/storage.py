@@ -103,10 +103,15 @@ def abort(location: dict[str, str], multipart_id: str) -> None:
             raise
 
 
-def sign_part(location: dict[str, str], multipart_id: str, number: int) -> str:
+def sign_part(location: dict[str, str], multipart_id: str, number: int, length: int) -> str:
     return client(public=True).generate_presigned_url(
         "upload_part",
-        Params={**location, "UploadId": multipart_id, "PartNumber": number},
+        Params={
+            **location,
+            "UploadId": multipart_id,
+            "PartNumber": number,
+            "ContentLength": length,
+        },
         ExpiresIn=URL_TTL,
     )
 

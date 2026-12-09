@@ -13,7 +13,9 @@ async function fillReport(page: Page, observations: string) {
   await page.getByLabel("Observations").fill(observations);
   await page.getByLabel("Pulse").fill("78");
   await page.getByLabel("Blood pressure").fill("120/80");
-  await page.getByLabel("Video", { exact: true }).setInputFiles("demo.mp4");
+  await page
+    .getByLabel("Video and photos", { exact: true })
+    .setInputFiles("demo.mp4");
   return name;
 }
 
@@ -46,7 +48,9 @@ test("provider submission reaches triage with pending media, then plays and clos
       .first()
       .click();
     await expect(triage.getByText(observations)).toBeVisible();
-    await expect(triage.getByText("· pending", { exact: true })).toBeVisible();
+    await expect(
+      triage.getByText(/Uploading or preparing preview/),
+    ).toBeVisible();
     await triage.getByLabel("Follow-up outcome").fill("Left a message");
     await triage.getByRole("button", { name: "Record outreach" }).click();
     await expect(

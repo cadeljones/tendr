@@ -8,7 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import DBAPIError
 
-from tendr.contracts import Contract, Identifier, Role, User
+from tendr.contracts import Contract, Identifier, Patient, Role, User
 from tendr.security import PASSWORDS, Triager, new_temporary_password
 
 router = APIRouter(prefix="/api/office")
@@ -40,11 +40,6 @@ class IssuedStaff(Staff, Handoff):
 
 class NewPatient(Contract):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
-
-
-class OfficePatient(Contract):
-    id: str
-    name: str
 
 
 def query(db: Connection, statement: str, **parameters: object) -> list[RowMapping]:
@@ -108,14 +103,14 @@ def revoke_staff(id: Identifier, identity: Triager) -> None:
 
 
 @router.get("/patients")
-def list_patients(identity: Triager) -> list[OfficePatient]:
+def list_patients(identity: Triager) -> list[Patient]:
     return [
-        OfficePatient.model_validate(row)
+        Patient.model_validate(row)
         for row in query(identity[0], "SELECT * FROM public.office_patients()")
     ]
 
 
 @router.post("/patients")
-def create_patient(body: NewPatient, identity: Triager) -> OfficePatient:
+def create_patient(body: NewPatient, identity: Triager) -> Patient:
     [row] = query(identity[0], "SELECT * FROM public.office_create_patient(:name)", name=body.name)
-    return OfficePatient.model_validate(row)
+    return Patient.model_validate(row)

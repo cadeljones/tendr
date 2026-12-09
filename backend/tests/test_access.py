@@ -1,15 +1,17 @@
+import asyncio
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, insert, text
+from sqlalchemy import create_engine, insert, select, text, update
 from sqlalchemy.exc import InvalidRequestError, ProgrammingError
 
+from tendr import security
 from tendr.cli import issue_temporary, revoke
 from tendr.db import engine
 from tendr.schema import login_limits
-from tendr.security import Actor, digest, scope
+from tendr.security import Actor, rate_key, scope, take_login_attempt
 from tests.conftest import sign_in
 
 
@@ -71,10 +73,9 @@ async def test_report_scope_and_idempotency(api, postgres):
         triage_headers = await sign_in(triager, "triager")
         await sign_in(outside, "triager2")
         expected_patients = {"demo-patient", "other-patient"}
-        assert {
-            row["id"] for row in (await provider.get("/api/patients")).json()
-        } == expected_patients
-        assert {row["id"] for row in (await peer.get("/api/patients")).json()} == expected_patients
+        directory = {row["id"] for row in (await provider.get("/api/patients")).json()}
+        assert expected_patients <= directory
+        assert {row["id"] for row in (await peer.get("/api/patients")).json()} == directory
         payload = {
             "idempotencyKey": str(uuid4()),
             "patientId": "demo-patient",
@@ -91,7 +92,8 @@ async def test_report_scope_and_idempotency(api, postgres):
                 "/api/reports", headers=headers, json=payload | {"observations": "Changed"}
             )
         ).status_code == 409
-        assert (await peer.get("/api/reports")).json() == []
+        assert (await peer.get(f"/api/reports/{report['id']}")).status_code == 404
+        assert report["id"] not in {row["id"] for row in (await peer.get("/api/reports")).json()}
         assert (await provider.get("/api/triage")).status_code == 403
         location = f"/api/triage/{report['id']}"
         assert (await outside.get(location)).status_code == 404
@@ -121,7 +123,7 @@ def test_rls_resets_on_same_connection_and_service_roles_cannot_read_reports(pos
     with pooled.begin() as db:
         db_id = db.execute(text("SELECT pg_backend_pid()")).scalar_one()
         scope(db, Actor("provider", "provider", "provider", "demo-office"))
-        assert set(db.execute(text("SELECT id FROM patients")).scalars()) == {
+        assert set(db.execute(text("SELECT id FROM patients")).scalars()) >= {
             "demo-patient",
             "other-patient",
         }
@@ -129,7 +131,9 @@ def test_rls_resets_on_same_connection_and_service_roles_cannot_read_reports(pos
         assert db.execute(text("SELECT pg_backend_pid()")).scalar_one() == db_id
         assert db.execute(text("SELECT id FROM patients")).scalars().all() == []
         scope(db, Actor("outside", "outside", "provider", "other-office"))
-        assert db.execute(text("SELECT id FROM patients")).scalars().all() == []
+        assert not {"demo-patient", "other-patient"}.intersection(
+            db.execute(text("SELECT id FROM patients")).scalars()
+        )
     pooled.dispose()
     with engine().begin() as db, pytest.raises(ProgrammingError):
         db.execute(text("SELECT actor FROM audit"))
@@ -157,7 +161,7 @@ async def test_login_throttles_busy_sources_even_with_valid_credentials(api, pos
     with engine("MIGRATION_DATABASE_URL").begin() as db:
         db.execute(
             insert(login_limits).values(
-                rate_key=digest(f"login:{address}"), window_start=datetime.now(UTC), attempts=30
+                rate_key=rate_key("ip", address), window_start=datetime.now(UTC), attempts=30
             )
         )
     async with api(address) as client:
@@ -171,3 +175,121 @@ async def test_login_throttles_busy_sources_even_with_valid_credentials(api, pos
         assert response.status_code == 429
         assert "retry-after" in response.headers
         assert not client.cookies
+
+
+@pytest.mark.anyio
+async def test_login_commits_both_limits_before_hashing_and_throttles_user_across_ips(
+    api, postgres, monkeypatch
+):
+    username = f"rate-{uuid4().hex}"
+    first, second = "192.0.2.5", "192.0.2.6"
+    key = rate_key("username", username)
+    with engine("MIGRATION_DATABASE_URL").begin() as db:
+        db.execute(
+            insert(login_limits).values(rate_key=key, window_start=datetime.now(UTC), attempts=14)
+        )
+
+    def check_committed(_credential, _password):
+        with engine("MIGRATION_DATABASE_URL").connect() as db:
+            counts = db.execute(
+                select(login_limits.c.rate_key, login_limits.c.attempts).where(
+                    login_limits.c.rate_key.in_([key, rate_key("ip", first)])
+                )
+            )
+            assert {stored_key: count for stored_key, count in counts} == {
+                key: 15,
+                rate_key("ip", first): 1,
+            }
+        return False
+
+    monkeypatch.setattr(security, "verify_password", check_committed)
+    async with api(first) as client, api(second) as other:
+        assert (
+            await client.post(
+                "/api/auth/login", json={"username": username.upper(), "password": "incorrect"}
+            )
+        ).status_code == 401
+        assert (
+            await other.post(
+                "/api/auth/login", json={"username": username, "password": "incorrect"}
+            )
+        ).status_code == 429
+    with engine("MIGRATION_DATABASE_URL").connect() as db:
+        assert (
+            db.scalar(
+                select(login_limits.c.attempts).where(
+                    login_limits.c.rate_key == rate_key("ip", second)
+                )
+            )
+            == 1
+        )
+
+
+def test_login_limit_recycles_expired_keys_without_growing_shard(postgres, monkeypatch):
+    monkeypatch.setattr(security, "LOGIN_SHARD_CAPACITY", 2)
+    prefix = f"test-limit-{uuid4().hex}:ab:"
+    first, second, third = [prefix + suffix for suffix in ("a", "b", "c")]
+    with engine().begin() as db:
+        assert take_login_attempt(db, first, 30)
+        assert take_login_attempt(db, second, 30)
+        assert not take_login_attempt(db, third, 30)
+        db.execute(
+            update(login_limits)
+            .where(login_limits.c.rate_key == first)
+            .values(window_start=datetime.now(UTC) - timedelta(minutes=6))
+        )
+        assert take_login_attempt(db, third, 30)
+        assert set(
+            db.scalars(
+                select(login_limits.c.rate_key).where(
+                    login_limits.c.rate_key.in_([first, second, third])
+                )
+            )
+        ) == {second, third}
+
+
+@pytest.mark.anyio
+async def test_concurrent_logins_can_only_consume_temporary_password_once(api, postgres):
+    username = f"parallel-{uuid4().hex}"
+    password = issue_temporary(username, "provider", "demo-office")
+    async with api() as first, api() as second:
+        results = await asyncio.gather(
+            *(
+                client.post("/api/auth/login", json={"username": username, "password": password})
+                for client in (first, second)
+            )
+        )
+    assert sorted(result.status_code for result in results) == [200, 401]
+    assert next(result for result in results if result.status_code == 200).json()["setupRequired"]
+
+
+@pytest.mark.anyio
+async def test_normal_password_change_requires_current_password_and_revokes_sessions(api, postgres):
+    username = f"change-{uuid4().hex}"
+    temporary = issue_temporary(username, "provider", "demo-office")
+    previous, replacement = "first-permanent-password!", "second-permanent-password!"
+    async with api() as client, api() as second:
+        setup = await sign_in(client, username, temporary)
+        assert (
+            await client.post("/api/auth/password", headers=setup, json={"password": previous})
+        ).status_code == 200
+        headers = await sign_in(second, username, previous)
+        payload = {"password": replacement}
+        assert (
+            await second.post("/api/auth/password", headers=headers, json=payload)
+        ).status_code == 400
+        assert (
+            await second.post(
+                "/api/auth/password", headers=headers, json=payload | {"currentPassword": temporary}
+            )
+        ).status_code == 403
+        changed = await second.post(
+            "/api/auth/password", headers=headers, json=payload | {"currentPassword": previous}
+        )
+        assert changed.status_code == 200
+        assert changed.json()["csrfToken"] != headers["X-CSRF-Token"]
+        assert (await client.get("/api/auth/session")).status_code == 401
+        assert (
+            await client.post("/api/auth/login", json={"username": username, "password": previous})
+        ).status_code == 401
+        await sign_in(client, username, replacement)

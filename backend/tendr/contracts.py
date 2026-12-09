@@ -1,7 +1,10 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
+from fastapi import Body
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+
+from tendr.media_formats import MAX_BYTES
 
 Identifier = Annotated[str, StringConstraints(min_length=1, max_length=128)]
 Note = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=10_000)]
@@ -19,6 +22,7 @@ class Login(Contract):
 
 class Password(Contract):
     password: Annotated[str, StringConstraints(min_length=12, max_length=256)]
+    currentPassword: Annotated[str, StringConstraints(min_length=1, max_length=256)] | None = None
 
 
 class User(Contract):
@@ -82,6 +86,7 @@ class Attachment(Contract):
     filename: str
     status: Literal["pending", "ready", "failed", "abandoned"]
     kind: Literal["image", "video"]
+    dispositionReason: str | None = None
 
 
 class HistoryEntry(Contract):
@@ -94,8 +99,10 @@ class HistoryEntry(Contract):
 class Report(Contract):
     id: str
     version: int
-    patientId: str | None = None
+    patientId: str
     patientName: str
+    submittedAt: datetime
+    updatedAt: datetime
     observations: str
     vitals: Vitals
     attachments: list[Attachment]
@@ -113,7 +120,7 @@ class UploadRequest(Contract):
     patientId: Identifier
     filename: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
     contentType: str
-    size: Annotated[int, Field(ge=1, le=64 * 1024 * 1024)]
+    size: Annotated[int, Field(ge=1, le=MAX_BYTES)]
 
 
 class Upload(Contract):
@@ -134,8 +141,7 @@ class PartRequest(Contract):
     partNumber: Annotated[int, Field(ge=1, le=10_000)]
 
 
-class Complete(Contract):
-    pass
+Complete = Annotated[dict[str, object], Body(max_length=0)]
 
 
 class SignedUrl(Contract):

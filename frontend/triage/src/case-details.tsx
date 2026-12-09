@@ -27,7 +27,12 @@ export function CaseAssignment({
   const owner = report.assigneeId ?? null;
   const mine = owner === session.user.id;
   const claim = useMutation({
-    mutationFn: (assigneeId: string | null) =>
+    mutationFn: ({
+      assigneeId,
+    }: {
+      assigneeId: string | null;
+      fromForm?: boolean;
+    }) =>
       api.claim(
         report.id,
         { assigneeId, expectedAssigneeId: owner },
@@ -47,13 +52,13 @@ export function CaseAssignment({
           ? `Assigned to ${report.assigneeUsername ?? "office staff"}${mine ? " (you)" : ""}`
           : "Unassigned"}
       </p>
-      <ErrorNotice error={claim.error} />
+      {!claim.variables?.fromForm && <ErrorNotice error={claim.error} />}
       <div className="flex flex-wrap gap-2">
         {!mine && (
           <Button
             variant="secondary"
             disabled={claim.isPending}
-            onClick={() => claim.mutate(session.user.id)}
+            onClick={() => claim.mutate({ assigneeId: session.user.id })}
           >
             {owner ? "Reassign to me" : "Claim case"}
           </Button>
@@ -62,7 +67,7 @@ export function CaseAssignment({
           <Button
             variant="secondary"
             disabled={claim.isPending}
-            onClick={() => claim.mutate(null)}
+            onClick={() => claim.mutate({ assigneeId: null })}
           >
             Release case
           </Button>
@@ -93,7 +98,7 @@ export function CaseAssignment({
                   typeof assigneeId === "string" &&
                   choices.some(({ id }) => id === assigneeId)
                 )
-                  claim.mutate(assigneeId);
+                  claim.mutate({ assigneeId, fromForm: true });
               }}
             >
               <label>
@@ -114,6 +119,7 @@ export function CaseAssignment({
                   ))}
                 </select>
               </label>
+              {claim.variables?.fromForm && <ErrorNotice error={claim.error} />}
               <Button
                 variant="secondary"
                 type="submit"
@@ -194,7 +200,7 @@ export function VersionHistory({ report }: { report: Report }) {
 
 export function CaseHistory({ report }: { report: Report }) {
   const [open, setOpen] = useState(false);
-  const history = report.history ?? [];
+  const history = report.history;
   return (
     <details
       onToggle={(event) => setOpen(event.currentTarget.open)}

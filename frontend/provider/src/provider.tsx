@@ -1,8 +1,15 @@
-import { skipToken, useQuery } from "@tanstack/react-query";
+import { skipToken, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "@tendr/shared/api";
 import type { Report, Session } from "@tendr/shared/api";
-import { Button, ErrorNotice, Media, Panel } from "@tendr/shared/ui";
+import {
+  Button,
+  ErrorNotice,
+  Media,
+  Panel,
+  reportPageSize,
+  uniqueReports,
+} from "@tendr/shared/ui";
 import { ReportForm, reportKey } from "./report-form";
 
 function hasPending(report: Report) {
@@ -13,11 +20,19 @@ export function Provider({ session }: { session: Session }) {
   const [draftNumber, setDraftNumber] = useState(0);
   const [openReport, setOpenReport] = useState<string>();
   const [amendment, setAmendment] = useState<Report>();
-  const reports = useQuery({
+  const reports = useInfiniteQuery({
     queryKey: reportKey,
-    queryFn: api.reports,
+    queryFn: ({ pageParam }) =>
+      pageParam ? api.reports(pageParam, reportPageSize) : api.reports(),
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) =>
+      last.length === reportPageSize
+        ? pages.length * reportPageSize
+        : undefined,
     refetchInterval: (query) =>
-      query.state.data?.some(hasPending) ? 3000 : false,
+      query.state.data?.pages.some((page) => page.some(hasPending))
+        ? 3000
+        : false,
   });
   const current = useQuery({
     queryKey: [...reportKey, openReport, "current"],
@@ -25,6 +40,11 @@ export function Provider({ session }: { session: Session }) {
     refetchInterval: ({ state }) =>
       state.data && hasPending(state.data) ? 3000 : false,
   });
+  const listed = uniqueReports(reports.data?.pages);
+  const shown =
+    amendment && !listed?.some(({ id }) => id === amendment.id)
+      ? [amendment, ...(listed ?? [])]
+      : listed;
 
   return (
     <div className="grid items-start gap-5 lg:grid-cols-[3fr_2fr]">
@@ -39,8 +59,8 @@ export function Provider({ session }: { session: Session }) {
         {amendment && (
           <ReportForm
             session={session}
-            base={amendment}
-            currentVersion={current.data?.version}
+            initialBase={amendment}
+            latest={current.data}
             onClose={() => setAmendment(undefined)}
           />
         )}
@@ -49,9 +69,9 @@ export function Provider({ session }: { session: Session }) {
         <h2 className="text-lg font-semibold">Submitted reports</h2>
         <ErrorNotice error={reports.error} />
         {reports.isPending && <p role="status">Loading reports…</p>}
-        {reports.data?.length === 0 && <p>No reports submitted yet.</p>}
+        {listed?.length === 0 && <p>No reports submitted yet.</p>}
         <ul className="grid gap-3">
-          {reports.data?.map((report) => (
+          {shown?.map((report) => (
             <li
               key={report.id}
               className="grid gap-2 rounded-lg border border-slate-200 p-3"
@@ -99,6 +119,17 @@ export function Provider({ session }: { session: Session }) {
             </li>
           ))}
         </ul>
+        {reports.hasNextPage && (
+          <Button
+            variant="secondary"
+            disabled={reports.isFetching}
+            onClick={() => void reports.fetchNextPage()}
+          >
+            {reports.isFetchingNextPage
+              ? "Loading more reports…"
+              : "Load more reports"}
+          </Button>
+        )}
       </Panel>
     </div>
   );
@@ -122,6 +153,14 @@ function ReportSnapshot({
         {report.vitals.bloodPressure}
       </p>
       {report.attachments.length === 0 && <p>No attachments.</p>}
+      {!historical &&
+        report.attachments.some(
+          ({ status }) => status === "failed" || status === "abandoned",
+        ) && (
+          <p className="text-sm text-slate-600">
+            Amend this report to replace unavailable files.
+          </p>
+        )}
       {report.attachments.map((attachment) => (
         <Media attachment={attachment} key={attachment.id} />
       ))}

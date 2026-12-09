@@ -3,7 +3,7 @@
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import func, insert, select, tuple_, update
+from sqlalchemy import case, func, insert, select, tuple_, update
 from sqlalchemy.engine import Connection, RowMapping
 
 from tendr.contracts import (
@@ -65,18 +65,30 @@ def office_patient(db: Connection, actor: Actor, patient_id: str) -> RowMapping:
     return row
 
 
-def attachment(row: RowMapping) -> Attachment:
+def attachment(row: RowMapping, disposition_reason: str | None = None) -> Attachment:
     status = "pending" if row.status in {"uploading", "processing"} else row.status
     file_format = media_format(row.filename)
     kind = "image" if file_format and file_format.output_type == "image/jpeg" else "video"
-    return Attachment(id=row.id, filename=row.filename, status=status, kind=kind)
+    return Attachment(
+        id=row.id,
+        filename=row.filename,
+        status=status,
+        kind=kind,
+        dispositionReason=disposition_reason,
+    )
 
 
-def media_for(db: Connection, versions: list[tuple[str, int]], *, frozen: bool = False):
+def media_for(db: Connection, versions: list[tuple[str, int]]):
+    """Read live readiness for immutable membership. Docs: docs/domains/visit.md#amend-a-report."""
     membership = report_version_media.c
-    status = membership.status if frozen else uploads.c.status
     return db.execute(
-        select(membership.report_id, membership.version, uploads.c.id, uploads.c.filename, status)
+        select(
+            membership.report_id,
+            membership.version,
+            uploads.c.id,
+            uploads.c.filename,
+            uploads.c.status,
+        )
         .join(uploads, uploads.c.id == membership.attachment_id)
         .where(tuple_(membership.report_id, membership.version).in_(versions))
         .order_by(membership.position)
@@ -104,14 +116,25 @@ def history_for(db: Connection, versions: list[tuple[str, int]]) -> dict[str, li
 
 
 def report_query(actor: Actor):
+    updated_at = (
+        select(report_versions.c.published_at)
+        .select_from(report_versions)
+        .where(
+            report_versions.c.report_id == reports.c.id,
+            report_versions.c.version == reports.c.version,
+        )
+        .scalar_subquery()
+        .label("updated_at")
+    )
     if actor.role == "provider":
-        return select(reports).where(
+        return select(reports, updated_at).where(
             reports.c.provider_id == actor.id,
             reports.c.office_id == actor.office_id,
         )
     return (
         select(
             reports,
+            updated_at,
             cases,
             func.workflow_assignee(cases.c.assignee_id, False).label("assignee_username"),
         )
@@ -128,6 +151,8 @@ def render_report(
         version=row.version,
         patientId=row.patient_id,
         patientName=row.patient_name,
+        submittedAt=row.created_at,
+        updatedAt=row.updated_at,
         observations=row.observations,
         vitals=row.vitals,
         attachments=media,
@@ -142,17 +167,37 @@ def render_report(
     )
 
 
-def list_reports(db: Connection, actor: Actor) -> list[Report]:
-    rows = db.execute(report_query(actor).order_by(reports.c.created_at.desc())).mappings().all()
+def list_reports(db: Connection, actor: Actor, *, offset: int, limit: int) -> list[Report]:
+    """Audit the page rather than each row. Docs: docs/domains/visit.md#report-lists."""
+    query = report_query(actor)
+    if actor.role == "triager":
+        # High-risk open cases must reach the first page even if they are older.
+        query = query.order_by(
+            case(
+                (cases.c.follow_up_outcome.is_not(None), 2),
+                (cases.c.flag_reason.is_not(None), 0),
+                else_=1,
+            )
+        )
+    rows = (
+        db.execute(
+            query.order_by(reports.c.created_at.desc(), reports.c.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+        .mappings()
+        .all()
+    )
+    target = "own-reports" if actor.role == "provider" else "office-reports"
+    audit_action(db, actor.id, actor.office_id, target, "report-list-read", f"count={len(rows)}")
     if not rows:
         return []
     versions = [(row.id, row.version) for row in rows]
     media: dict[str, list[Attachment]] = {report_id: [] for report_id, _ in versions}
+    dispositions = {row.id: row.get("dispositions", {}) for row in rows}
     for item in media_for(db, versions):
-        media[item.report_id].append(attachment(item))
+        media[item.report_id].append(attachment(item, dispositions[item.report_id].get(item.id)))
     history = history_for(db, versions) if actor.role == "triager" else {}
-    for row in rows:
-        audit_action(db, actor.id, row.office_id, row.id, "report-read")
     return [render_report(row, media[row.id], history.get(row.id)) for row in rows]
 
 
@@ -169,7 +214,9 @@ def get_report(db: Connection, actor: Actor, report_id: str, *, read=False) -> R
         audit_action(db, actor.id, row.office_id, report_id, "report-read")
     versions = [(report_id, row.version)]
     history = history_for(db, versions)[report_id] if actor.role == "triager" else None
-    return render_report(row, [attachment(item) for item in media_for(db, versions)], history)
+    dispositions = row.get("dispositions", {})
+    media = [attachment(item, dispositions.get(item.id)) for item in media_for(db, versions)]
+    return render_report(row, media, history)
 
 
 def snapshots(db: Connection, report_id: str, current: int, *, exact: bool = False) -> list[Report]:
@@ -180,6 +227,8 @@ def snapshots(db: Connection, report_id: str, current: int, *, exact: bool = Fal
                 reports.c.id,
                 reports.c.patient_id,
                 reports.c.patient_name,
+                reports.c.created_at,
+                report_versions.c.published_at.label("updated_at"),
                 version,
                 report_versions.c.observations,
                 report_versions.c.vitals,
@@ -192,7 +241,7 @@ def snapshots(db: Connection, report_id: str, current: int, *, exact: bool = Fal
         .all()
     )
     media: dict[int, list[Attachment]] = {row.version: [] for row in rows}
-    for item in media_for(db, [(report_id, number) for number in media], frozen=True):
+    for item in media_for(db, [(report_id, number) for number in media]):
         media[item.version].append(attachment(item))
     return [render_report(row, media[row.version]) for row in rows]
 
@@ -210,7 +259,7 @@ def publish(db: Connection, row: RowMapping, data: Submission | Amendment) -> No
     selected = {
         item.id: item
         for item in db.execute(
-            select(uploads.c.id, uploads.c.status, uploads.c.size, report_media.c.report_id)
+            select(uploads.c.id, uploads.c.size, report_media.c.report_id)
             .outerjoin(report_media, report_media.c.attachment_id == uploads.c.id)
             .where(
                 uploads.c.id.in_(data.attachmentIds),
@@ -265,7 +314,6 @@ def publish(db: Connection, row: RowMapping, data: Submission | Amendment) -> No
                     "version": content["version"],
                     "position": position,
                     "attachment_id": media_id,
-                    "status": selected[media_id].status,
                 }
                 for position, media_id in enumerate(data.attachmentIds)
             ],

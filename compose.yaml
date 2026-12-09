@@ -90,8 +90,13 @@ services:
       DEMO_MODE: "true"
       TENDR_SESSION_COOKIE: ${TENDR_SESSION_COOKIE:-tendr_session}
       TENDR_PUBLIC_HTTPS: ${TENDR_PUBLIC_HTTPS:-false}
+      TENDR_LOGIN_PROXY: tendr-login-gateway
       DATABASE_URL: postgresql+psycopg://tendr_api:tendr-local-api@postgres/tendr
-    command: [uv, run, --no-sync, uvicorn, tendr.main:app, --host, 0.0.0.0, --port, "8000"]
+    command: [uv, run, --no-sync, uvicorn, tendr.main:app, --host, 0.0.0.0, --port, "8000", --no-proxy-headers]
+    networks:
+      default:
+      auth-ingress:
+        aliases: [tendr-ingress-api]
     depends_on:
       seed: {condition: service_completed_successfully}
       redis: {condition: service_healthy}
@@ -112,12 +117,41 @@ services:
 
   worker:
     <<: *backend
+    user: "10002:10001"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=160m,mode=1777,noexec,nosuid,nodev
+    volumes:
+      - codec-socket:/run/tendr-codec:ro
     environment:
       <<: *runtime
       WORKER_DATABASE_URL: postgresql+psycopg://tendr_worker:tendr-local-worker@postgres/tendr
-    command: [uv, run, --no-sync, python, -m, tendr.worker]
+    command: [/opt/tendr/bin/python, -B, -m, tendr.worker]
     depends_on:
       api: {condition: service_healthy}
+      codec: {condition: service_started}
+
+  codec:
+    build:
+      context: ./backend
+      target: codec
+    image: tendr-codec:local
+    network_mode: none
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 1536m
+    cpus: 2.0
+    tmpfs:
+      - /tmp:size=160m,mode=1777,noexec,nosuid,nodev
+    volumes:
+      - codec-socket:/run/tendr-codec
 
   provider:
     <<: *web
@@ -137,6 +171,10 @@ services:
       - 127.0.0.1:${TENDR_STORAGE_PORT:-8333}:${TENDR_STORAGE_PORT:-8333}
     volumes:
       - ./infra/Caddyfile:/etc/caddy/Caddyfile:ro
+    networks:
+      default:
+      auth-ingress:
+        aliases: [tendr-login-gateway]
     depends_on:
       api: {condition: service_healthy}
       provider: {condition: service_started}
@@ -164,7 +202,12 @@ services:
     depends_on:
       gateway: {condition: service_healthy}
 
+networks:
+  auth-ingress:
+    internal: true
+
 volumes:
   database:
   broker:
   objects:
+  codec-socket:

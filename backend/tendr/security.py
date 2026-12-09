@@ -5,24 +5,29 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from hashlib import sha256
+from ipaddress import IPv6Address, ip_address
 from secrets import choice, compare_digest, token_urlsafe
+from socket import SOCK_STREAM, getaddrinfo
 from typing import Annotated
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 from fastapi import Depends, HTTPException, Request, Response
-from sqlalchemy import case, delete, func, insert, text, update
-from sqlalchemy.dialects.postgresql import insert as upsert
+from sqlalchemy import delete, insert, select, text, update
 from sqlalchemy.engine import Connection
 
-from tendr.contracts import Login, Role, Session, User
-from tendr.db import demo_mode, engine, local_mode
+from tendr.contracts import Login, Password, Role, Session, User
+from tendr.db import demo_mode, engine, local_mode, lock
 from tendr.schema import audit, login_limits, sessions, users
 
 COOKIE = os.environ.get("TENDR_SESSION_COOKIE", "tendr_session")
 PASSWORDS = PasswordHasher()
 SESSION_TTL = timedelta(hours=12)
 SETUP_TTL = timedelta(minutes=15)
+LOGIN_WINDOW = timedelta(minutes=5)
+LOGIN_IP_LIMIT = 30
+LOGIN_USERNAME_LIMIT = 15
+LOGIN_SHARD_CAPACITY = 64
 
 
 def secure_cookie() -> bool:
@@ -172,46 +177,111 @@ def new_session(db: Connection, actor: Actor, response: Response) -> Session:
     return Actor(actor.id, actor.username, actor.role, actor.office_id, actor.setup, csrf).public()
 
 
+def canonical_ip(value: str) -> str:
+    address = ip_address(value)
+    if isinstance(address, IPv6Address):
+        return str(address.ipv4_mapped or IPv6Address(int(address)))
+    return str(address)
+
+
+def login_address(request: Request) -> str:
+    peer = request.client.host if request.client else "unknown"
+    proxy = os.environ.get("TENDR_LOGIN_PROXY")
+    forwarded = request.headers.getlist("X-Tendr-Client-IP")
+    try:
+        peer = canonical_ip(peer)
+        if proxy and len(forwarded) == 1:
+            client = canonical_ip(forwarded[0])
+            proxy_ips = {
+                canonical_ip(str(info[4][0])) for info in getaddrinfo(proxy, 0, type=SOCK_STREAM)
+            }
+            if proxy_ips == {peer}:
+                return client
+    except OSError, ValueError:
+        pass
+    return peer
+
+
+def rate_key(dimension: str, identifier: str) -> str:
+    hashed = digest(identifier)
+    return f"signin:{dimension}:{hashed[:2]}:{hashed}"
+
+
+def take_login_attempt(db: Connection, key: str, limit: int) -> bool:
+    shard = key.rsplit(":", 1)[0] + ":"
+    lock(db, shard)
+    now = datetime.now(UTC)
+    rows = db.execute(
+        select(login_limits).where(
+            login_limits.c.rate_key >= shard, login_limits.c.rate_key < shard + "g"
+        )
+    ).all()
+    existing = next((row for row in rows if row.rate_key == key), None)
+    if existing and existing.window_start > now - LOGIN_WINDOW:
+        if existing.attempts >= limit:
+            return False
+        db.execute(
+            update(login_limits)
+            .where(login_limits.c.rate_key == key)
+            .values(attempts=existing.attempts + 1)
+        )
+        return True
+
+    values = {"rate_key": key, "attempts": 1, "window_start": now}
+    reusable = existing or next(
+        (row for row in rows if row.window_start <= now - LOGIN_WINDOW), None
+    )
+    if reusable:
+        db.execute(
+            update(login_limits)
+            .where(login_limits.c.rate_key == reusable.rate_key)
+            .values(**values)
+        )
+    elif len(rows) < LOGIN_SHARD_CAPACITY:
+        db.execute(insert(login_limits).values(**values))
+    else:
+        return False
+    return True
+
+
+def throttle_login(username: str, address: str) -> None:
+    with engine().begin() as db:
+        allowed = take_login_attempt(db, rate_key("ip", address), LOGIN_IP_LIMIT) and (
+            take_login_attempt(db, rate_key("username", username), LOGIN_USERNAME_LIMIT)
+        )
+    if not allowed:
+        raise HTTPException(429, "Too many sign-in attempts", headers={"Retry-After": "300"})
+
+
+def login_account(db: Connection, username: str):
+    return (
+        db.execute(text("SELECT * FROM public.login_account(:username)"), {"username": username})
+        .mappings()
+        .one_or_none()
+    )
+
+
+def verify_password(credential: str, password: str) -> bool:
+    try:
+        return PASSWORDS.verify(credential, password)
+    except VerificationError, InvalidHashError:
+        return False
+
+
 def login(data: Login, request: Request, response: Response) -> Session:
     username = data.username.lower()
-    address = request.client.host if request.client else "unknown"
-    now = datetime.now(UTC)
+    throttle_login(username, login_address(request))
     result = None
     with engine().begin() as db:
-        rate_key = digest("login:" + address)
-        attempt = upsert(login_limits).values(rate_key=rate_key, attempts=1, window_start=now)
-        expired = login_limits.c.window_start < now - timedelta(minutes=5)
-        count = db.execute(
-            attempt.on_conflict_do_update(
-                index_elements=[login_limits.c.rate_key],
-                set_={
-                    "attempts": case(
-                        (expired, 1), else_=func.least(login_limits.c.attempts + 1, 31)
-                    ),
-                    "window_start": case((expired, now), else_=login_limits.c.window_start),
-                },
-            ).returning(login_limits.c.attempts)
-        ).scalar_one()
-        if count > 30:
-            raise HTTPException(429, "Too many sign-in attempts", headers={"Retry-After": "300"})
-        row = (
-            db.execute(
-                text("SELECT * FROM public.login_account(:username)"), {"username": username}
-            )
-            .mappings()
-            .one_or_none()
-        )
+        row = login_account(db, username)
         credential = (row.password_hash if row else None) or dummy_hash()
-        try:
-            PASSWORDS.verify(credential, data.password)
-            valid = bool(
-                row
-                and row.password_hash
-                and (not row.demo or demo_mode())
-                and (row.temporary_until is None or row.temporary_until > now)
-            )
-        except VerificationError, InvalidHashError:
-            valid = False
+        valid = (
+            verify_password(credential, data.password)
+            and row
+            and row.password_hash
+            and (not row.demo or demo_mode())
+            and (row.temporary_until is None or row.temporary_until > datetime.now(UTC))
+        )
         if row and valid:
             actor = Actor(
                 row.id, row.username, row.role, row.office_id, row.temporary_until is not None
@@ -242,12 +312,22 @@ def login(data: Login, request: Request, response: Response) -> Session:
     return result
 
 
-def change_password(db: Connection, actor: Actor, password: str, response: Response) -> Session:
+def change_password(db: Connection, actor: Actor, data: Password, response: Response) -> Session:
+    if not actor.setup:
+        if data.currentPassword is None:
+            raise HTTPException(400, "Current password is required")
+        row = login_account(db, actor.username)
+        if (
+            not row
+            or not row.password_hash
+            or not verify_password(row.password_hash, data.currentPassword)
+        ):
+            raise HTTPException(403, "Invalid current password")
     db.execute(
         update(users)
         .where(users.c.id == actor.id)
         .values(
-            password_hash=PASSWORDS.hash(password),
+            password_hash=PASSWORDS.hash(data.password),
             temporary_until=None,
         )
     )

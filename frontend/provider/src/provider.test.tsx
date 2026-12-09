@@ -32,6 +32,8 @@ function reportFixture(changes: Partial<Report> = {}): Report {
   const report = {
     id: "report",
     patientId: "patient",
+    submittedAt: "2026-12-09T09:00:00Z",
+    updatedAt: "2026-12-09T09:00:00Z",
     patientName: "Demo Patient",
     version: 1,
     observations: "Original observations",
@@ -151,7 +153,7 @@ it("submits with declared media, reuses the submission key, and resumes a storag
     target: { value: "120/80" },
   });
   const file = new File(["media"], "visit.mp4", { type: "video/mp4" });
-  fireEvent.change(screen.getByLabelText("Video"), {
+  fireEvent.change(screen.getByLabelText("Video and photos"), {
     target: { files: [file] },
   });
   await waitFor(() => expect(uploadedSizes).toEqual([3]));
@@ -183,9 +185,9 @@ it("submits with declared media, reuses the submission key, and resumes a storag
   expect(
     (screen.getByLabelText("Blood pressure") as HTMLInputElement).value,
   ).toBe("120/80");
-  expect((screen.getByLabelText("Video") as HTMLInputElement).files?.[0]).toBe(
-    file,
-  );
+  expect(
+    (screen.getByLabelText("Video and photos") as HTMLInputElement).files?.[0],
+  ).toBe(file);
 });
 
 it("declares mixed iPhone files independently and retries only the paused file", async () => {
@@ -241,7 +243,7 @@ it("declares mixed iPhone files independently and retries only the paused file",
   fireEvent.change(screen.getByLabelText("Blood pressure"), {
     target: { value: "115/71" },
   });
-  fireEvent.change(screen.getByLabelText("Video"), {
+  fireEvent.change(screen.getByLabelText("Video and photos"), {
     target: {
       files: [
         new File(["video"], "clip.MOV"),
@@ -249,7 +251,7 @@ it("declares mixed iPhone files independently and retries only the paused file",
       ],
     },
   });
-  await screen.findByText("Image uploaded. Processing may still be pending.");
+  await screen.findByText("Photo uploaded. Processing may still be pending.");
   const selections = screen.getByRole("list", { name: "Selected files" });
   const retry = await within(selections).findByRole("button", {
     name: "Retry upload",
@@ -260,6 +262,13 @@ it("declares mixed iPhone files independently and retries only the paused file",
   ]);
   fireEvent.click(screen.getByRole("button", { name: "Submit report" }));
   await screen.findByText("Report submitted.");
+  const warn = vi.spyOn(window, "confirm").mockReturnValue(false);
+  fireEvent.click(screen.getByRole("button", { name: "Start another report" }));
+  expect(warn).toHaveBeenCalledOnce();
+  const unload = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(unload);
+  expect(unload.defaultPrevented).toBe(true);
+  expect(screen.getByText("Report submitted.")).toBeTruthy();
   expect(submitted).toMatchObject({
     observations: "Unsent visit note",
     vitals: { pulse: 82, bloodPressure: "115/71" },
@@ -267,6 +276,10 @@ it("declares mixed iPhone files independently and retries only the paused file",
   });
   fireEvent.click(retry);
   await screen.findByText("Video uploaded. Processing may still be pending.");
+  const afterResume = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(afterResume);
+  expect(afterResume.defaultPrevented).toBe(false);
+  warn.mockRestore();
   expect(puts.filter((url) => url.endsWith("photo.HEIC"))).toHaveLength(1);
   expect(puts.filter((url) => url.endsWith("clip.MOV"))).toHaveLength(2);
   expect(declarations).toHaveLength(2);
@@ -369,7 +382,7 @@ it("amends the selected version with explicit removals and replacements, leaving
   fireEvent.change(editor.getByLabelText("Replace old.jpg"), {
     target: { files: [new File(["photo"], "replacement.HEIF")] },
   });
-  fireEvent.change(editor.getByLabelText("Video"), {
+  fireEvent.change(editor.getByLabelText("Video and photos"), {
     target: {
       files: [new File(["photo"], "extra.jpg", { type: "image/jpeg" })],
     },
@@ -408,7 +421,7 @@ it("amends the selected version with explicit removals and replacements, leaving
   expect(screen.queryByRole("button", { name: "Amend version 1" })).toBeNull();
 });
 
-it("keeps all edited fields and the pinned base after a concurrent amendment conflict", async () => {
+it("keeps a stale draft and its files until edits are explicitly reapplied to the latest version", async () => {
   let current = reportFixture();
   const amendments: Amendment[] = [];
   vi.stubGlobal(
@@ -422,11 +435,30 @@ it("keeps all edited fields and the pinned base after a concurrent amendment con
           return Response.json([current]);
         case "/api/reports/report":
           return Response.json(current);
+        case "/api/uploads":
+          return Response.json({ id: "draft-photo", partSize: 10 });
+        case "/api/uploads/draft-photo/parts":
+          return Response.json({ url: "https://storage.invalid/draft-photo" });
+        case "https://storage.invalid/draft-photo":
+          return new Response(null, { status: 200 });
+        case "/api/uploads/draft-photo/complete":
+          return Response.json({ id: "draft-photo", status: "pending" });
         case "/api/reports/report/amend": {
           amendments.push(JSON.parse(String(options?.body)));
+          if (amendments.length === 2)
+            return Response.json({ ...current, version: 3 });
           current = reportFixture({
             version: 2,
             observations: "Newer tab’s observations",
+            vitals: { pulse: 70, bloodPressure: "133/77" },
+            attachments: [
+              {
+                id: "current-video",
+                filename: "new.mov",
+                status: "ready",
+                kind: "video",
+              },
+            ],
           });
           return Response.json(
             { detail: "Report version changed" },
@@ -450,21 +482,51 @@ it("keeps all edited fields and the pinned base after a concurrent amendment con
   const fields = {
     Observations: "Keep my note",
     Pulse: "82",
-    "Blood pressure": "115/71",
+    "Blood pressure": "120/80",
   };
   for (const [label, value] of Object.entries(fields)) {
     fireEvent.change(editor.getByLabelText(label), { target: { value } });
   }
-  fireEvent.click(editor.getByRole("button", { name: "Submit amendment" }));
-  await editor.findByText("Report version changed");
+  fireEvent.change(editor.getByLabelText("Video and photos"), {
+    target: {
+      files: [new File(["photo"], "draft.jpg", { type: "image/jpeg" })],
+    },
+  });
+  await editor.findByText("Photo uploaded. Processing may still be pending.");
+  const submit = editor.getByRole<HTMLButtonElement>("button", {
+    name: "Submit amendment",
+  });
+  fireEvent.click(submit);
   await editor.findByText(/Version 2 is now current/);
   for (const [label, value] of Object.entries(fields)) {
     expect((editor.getByLabelText(label) as HTMLInputElement).value).toBe(
       value,
     );
   }
-  fireEvent.click(editor.getByRole("button", { name: "Submit amendment" }));
+  expect(submit.disabled).toBe(true);
+  expect(amendments).toHaveLength(1);
+  const reapply = editor.getByRole<HTMLButtonElement>("button", {
+    name: "Apply choices to version 2 draft",
+  });
+  expect(reapply.disabled).toBe(true);
+  fireEvent.change(
+    editor.getByLabelText("Choose observations for this amendment"),
+    { target: { value: "draft" } },
+  );
+  fireEvent.click(reapply);
+  expect(amendments).toHaveLength(1);
+  expect(editor.getByLabelText<HTMLInputElement>("Blood pressure").value).toBe(
+    "133/77",
+  );
+  expect(editor.getByText("draft.jpg")).toBeTruthy();
+  fireEvent.click(submit);
   await waitFor(() => expect(amendments).toHaveLength(2));
   expect(amendments[0]?.baseVersion).toBe(1);
-  expect(amendments[1]).toEqual(amendments[0]);
+  expect(amendments[1]).toMatchObject({
+    baseVersion: 2,
+    observations: "Keep my note",
+    vitals: { pulse: 82, bloodPressure: "133/77" },
+    attachmentIds: ["current-video", "draft-photo"],
+  });
+  expect(amendments[1]?.idempotencyKey).not.toBe(amendments[0]?.idempotencyKey);
 });

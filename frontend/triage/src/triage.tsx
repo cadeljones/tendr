@@ -1,5 +1,10 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { api } from "@tendr/shared/api";
 import type { Report, Session, TriageActions } from "@tendr/shared/api";
 import {
@@ -8,6 +13,8 @@ import {
   LiveStatus,
   Media,
   Panel,
+  reportPageSize,
+  uniqueReports,
   useLiveUpdates,
 } from "@tendr/shared/ui";
 import { CaseAssignment, CaseHistory, VersionHistory } from "./case-details";
@@ -39,22 +46,47 @@ function reviewed(report: Report, attachmentIds = readyIds(report)) {
 
 export function Triage({ session }: { session: Session }) {
   const client = useQueryClient();
-  const queue = useQuery({ queryKey: queueKey, queryFn: api.triage });
+  const queue = useInfiniteQuery({
+    queryKey: queueKey,
+    queryFn: ({ pageParam }) =>
+      pageParam ? api.triage(pageParam, reportPageSize) : api.triage(),
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) =>
+      last.length === reportPageSize
+        ? pages.length * reportPageSize
+        : undefined,
+  });
   const live = useLiveUpdates("triage");
   const [selected, setSelected] = useState<string>();
+  const [activation, setActivation] = useState(0);
+  const caseRegion = useRef<HTMLDivElement>(null);
   const [drafts, setDrafts] = useState<Record<string, Notes>>({});
   const [office, setOffice] = useState(false);
-  const [reviewFilter, setReviewFilter] = useState("all");
+  const [reviewFilter, setReviewFilter] = useState("open");
   const [assignmentFilter, setAssignmentFilter] = useState("all");
-  const visibleReports = queue.data?.filter(
-    (report) =>
-      (reviewFilter !== "high-risk" || Boolean(report.flagReason)) &&
-      (reviewFilter !== "awaiting-review" || !reviewed(report)) &&
-      (assignmentFilter !== "mine" || report.assigneeId === session.user.id),
-  );
-  const selectedReport =
-    visibleReports?.find(({ id }) => id === selected) ?? visibleReports?.[0];
-  const selectedId = selectedReport?.id;
+  const reports = uniqueReports(queue.data?.pages);
+  useLayoutEffect(() => {
+    if (activation) caseRegion.current?.focus();
+  }, [activation]);
+  const visibleReports = reports
+    ?.filter(
+      (report) =>
+        (reviewFilter !== "high-risk" || Boolean(report.flagReason)) &&
+        (reviewFilter !== "awaiting-review" || !reviewed(report)) &&
+        (reviewFilter !== "open" || !report.followUpOutcome) &&
+        (reviewFilter !== "closed" || Boolean(report.followUpOutcome)) &&
+        (assignmentFilter !== "mine" ||
+          report.assigneeId === session.user.id) &&
+        (assignmentFilter !== "unassigned" || !report.assigneeId),
+    )
+    .sort(
+      (left, right) =>
+        queuePriority(left) - queuePriority(right) ||
+        Date.parse(right.updatedAt) - Date.parse(left.updatedAt),
+    );
+  const firstId = visibleReports?.[0]?.id;
+  if (selected === undefined && firstId) setSelected(firstId);
+  const selectedReport = reports?.find(({ id }) => id === selected);
 
   return (
     <div className="grid gap-4">
@@ -86,7 +118,7 @@ export function Triage({ session }: { session: Session }) {
             )}
             <ErrorNotice error={queue.error} />
             {queue.isPending && <p role="status">Loading triage queue…</p>}
-            {queue.data?.length === 0 && <p>No reports in the queue yet.</p>}
+            {reports?.length === 0 && <p>No reports in the queue yet.</p>}
             <div className="grid grid-cols-2 gap-2">
               <label>
                 Queue status
@@ -95,6 +127,8 @@ export function Triage({ session }: { session: Session }) {
                   onChange={(event) => setReviewFilter(event.target.value)}
                 >
                   <option value="all">All statuses</option>
+                  <option value="open">Open</option>
+                  <option value="closed">Closed</option>
                   <option value="high-risk">High risk</option>
                   <option value="awaiting-review">Awaiting review</option>
                 </select>
@@ -107,28 +141,64 @@ export function Triage({ session }: { session: Session }) {
                 >
                   <option value="all">All cases</option>
                   <option value="mine">Mine</option>
+                  <option value="unassigned">Unassigned</option>
                 </select>
               </label>
             </div>
-            {!!queue.data?.length && visibleReports?.length === 0 && (
-              <p>No cases match these filters.</p>
+            {!!reports?.length && visibleReports?.length === 0 && (
+              <p>No loaded cases match these filters.</p>
+            )}
+            {selected && !visibleReports?.some(({ id }) => id === selected) && (
+              <p role="status">
+                The active case stays open even when it isn’t in this list.
+              </p>
             )}
             <ul className="grid gap-2">
               {visibleReports?.map((report) => (
                 <li key={report.id}>
                   <Button
                     variant="secondary"
-                    aria-pressed={selectedId === report.id}
+                    aria-pressed={selected === report.id}
                     className="grid w-full gap-1 text-left aria-pressed:border-teal-800 aria-pressed:bg-teal-50"
-                    onClick={() => setSelected(report.id)}
+                    onClick={() => {
+                      setSelected(report.id);
+                      setActivation((previous) => previous + 1);
+                    }}
                   >
                     <span>{report.patientName}</span>
                     <span className="text-sm font-normal text-slate-600">
-                      {report.followUpOutcome
-                        ? "Follow-up complete"
-                        : report.flagReason
-                          ? "High risk"
-                          : `Report version ${report.version}`}
+                      {report.followUpOutcome ? "Closed" : "Open"}
+                      {report.flagReason && (
+                        <strong className="text-red-900"> · High risk</strong>
+                      )}
+                      {" · "}
+                      {reviewed(report) ? "Reviewed" : "Needs review"}
+                    </span>
+                    {report.attachments.some(
+                      ({ status }) => status !== "ready",
+                    ) && (
+                      <span className="text-sm font-normal text-slate-600">
+                        {report.attachments.some(
+                          ({ status }) => status === "pending",
+                        )
+                          ? "Media still processing"
+                          : "Media unavailable"}
+                      </span>
+                    )}
+                    <span className="text-sm font-normal text-slate-600">
+                      Submitted{" "}
+                      <time dateTime={report.submittedAt}>
+                        {new Date(report.submittedAt).toLocaleString()}
+                      </time>
+                      {report.updatedAt !== report.submittedAt && (
+                        <>
+                          {" "}
+                          · Updated{" "}
+                          <time dateTime={report.updatedAt}>
+                            {new Date(report.updatedAt).toLocaleString()}
+                          </time>
+                        </>
+                      )}
                     </span>
                     <span className="text-sm font-normal text-slate-600">
                       {report.assigneeUsername
@@ -142,26 +212,60 @@ export function Triage({ session }: { session: Session }) {
                 </li>
               ))}
             </ul>
+            {queue.hasNextPage && (
+              <>
+                <p className="text-sm text-slate-600">
+                  Filters and priority order apply to loaded cases only.
+                </p>
+                <Button
+                  variant="secondary"
+                  disabled={queue.isFetching}
+                  onClick={() => void queue.fetchNextPage()}
+                >
+                  {queue.isFetchingNextPage
+                    ? "Loading more cases…"
+                    : "Load more cases"}
+                </Button>
+              </>
+            )}
           </Panel>
-          {selectedId && selectedReport && (
-            <CasePanel
-              key={selectedId}
-              id={selectedId}
-              queueVersion={selectedReport.version}
-              session={session}
-              notes={drafts[selectedId] ?? emptyNotes}
-              updateNotes={(updater) => {
-                setDrafts((previous) => ({
-                  ...previous,
-                  [selectedId]: updater(previous[selectedId] ?? emptyNotes),
-                }));
-              }}
-            />
+          {selected && (
+            <div
+              ref={caseRegion}
+              tabIndex={-1}
+              aria-label={
+                selectedReport
+                  ? `Active case: ${selectedReport.patientName}`
+                  : "Active case"
+              }
+              role="region"
+              className="min-w-0"
+            >
+              <CasePanel
+                key={selected}
+                id={selected}
+                queueVersion={selectedReport?.version}
+                session={session}
+                notes={drafts[selected] ?? emptyNotes}
+                updateNotes={(updater) => {
+                  setDrafts((previous) => ({
+                    ...previous,
+                    [selected]: updater(previous[selected] ?? emptyNotes),
+                  }));
+                }}
+              />
+            </div>
           )}
         </div>
       )}
     </div>
   );
+}
+
+function queuePriority(report: Report) {
+  if (report.followUpOutcome) return 3;
+  if (report.flagReason) return 0;
+  return reviewed(report) ? 2 : 1;
 }
 
 type ActionRequest = {
@@ -179,12 +283,13 @@ function CasePanel({
   updateNotes,
 }: {
   id: string;
-  queueVersion: number;
+  queueVersion?: number;
   session: Session;
   notes: Notes;
   updateNotes: (updater: (notes: Notes) => Notes) => void;
 }) {
   const client = useQueryClient();
+  const closureId = useId();
   const detail = useQuery({
     queryKey: reportKey(id),
     queryFn: () => api.triageReport(id),
@@ -241,7 +346,8 @@ function CasePanel({
 
   const readyAttachmentIds = readyIds(report);
   const isReviewed = reviewed(report, readyAttachmentIds);
-  const newerVersion = queueVersion > report.version;
+  const newerVersion =
+    queueVersion !== undefined && queueVersion > report.version;
   const amended =
     report.version > 1 && report.reviewedVersion !== report.version;
   const newMedia = report.attachments.filter(
@@ -249,10 +355,35 @@ function CasePanel({
       status === "ready" && !report.reviewedAttachmentIds.includes(id),
   );
   const hasNewMedia = report.reviewedVersion != null && newMedia.length > 0;
+  // Docs: docs/domains/visit.md#review-and-follow-up
+  const closureBlockers = [
+    newerVersion
+      ? "Wait for the latest report to load."
+      : !isReviewed
+        ? "Review the current report and available media."
+        : null,
+    report.attachments.some(({ status }) => status === "pending")
+      ? "Wait for uploads or previews to finish."
+      : null,
+    report.attachments.some(
+      ({ status, dispositionReason }) =>
+        (status === "failed" || status === "abandoned") && !dispositionReason,
+    )
+      ? "Save a reason for each unavailable attachment."
+      : null,
+  ].filter(Boolean);
+  function actionError(kind: ActionRequest["action"], attachmentId?: string) {
+    const submitted = action.variables;
+    return submitted?.action === kind &&
+      (submitted.action !== "dispose-media" ||
+        submitted.body.attachmentId === attachmentId)
+      ? action.error
+      : null;
+  }
 
   return (
     <Panel className="grid gap-5">
-      <div>
+      <div className="sticky top-0 z-10 -mx-2 bg-white/95 px-2 py-2 shadow-sm">
         <h2 className="text-xl font-semibold">{report.patientName}</h2>
         <p className="text-sm text-slate-600">
           Report version {report.version}
@@ -284,14 +415,19 @@ function CasePanel({
           </h3>
           {report.attachments.map((attachment) => (
             <div key={attachment.id} className="grid gap-2">
-              <Media attachment={attachment} />
+              <Media
+                attachment={attachment}
+                newlyReady={
+                  hasNewMedia && newMedia.some(({ id }) => id === attachment.id)
+                }
+              />
               {(attachment.status === "failed" ||
                 attachment.status === "abandoned") && (
                 <details className="rounded-lg bg-slate-50 p-3">
                   <summary className="cursor-pointer">
-                    Record why this{" "}
-                    {attachment.kind === "image" ? "image" : "video"} won’t be
-                    reviewed
+                    {attachment.dispositionReason
+                      ? "Edit saved unavailability reason"
+                      : `Record why this ${attachment.kind === "image" ? "photo" : "video"} won’t be reviewed`}
                   </summary>
                   <form
                     className="mt-3 grid gap-2"
@@ -306,7 +442,7 @@ function CasePanel({
                     }}
                   >
                     <label>
-                      Media disposition reason
+                      Unavailability reason
                       <textarea
                         rows={2}
                         maxLength={10_000}
@@ -324,13 +460,16 @@ function CasePanel({
                         }}
                       />
                     </label>
+                    <ErrorNotice
+                      error={actionError("dispose-media", attachment.id)}
+                    />
                     <Button
                       variant="secondary"
                       type="submit"
                       className="justify-self-start"
                       disabled={action.isPending}
                     >
-                      Dispose media
+                      Save reason
                     </Button>
                   </form>
                 </details>
@@ -351,6 +490,7 @@ function CasePanel({
                   : "Report needs review."}
           </p>
         )}
+        <ErrorNotice error={actionError("review")} />
         {hasNewMedia && (
           <p role="status">
             {newMedia.every(({ kind }) => kind !== "image")
@@ -370,7 +510,6 @@ function CasePanel({
           Mark reviewed
         </Button>
       </section>
-      {action.isError && <ErrorNotice error={action.error} />}
       <form
         className="grid gap-2 border-t border-slate-200 pt-4"
         onSubmit={(event) => {
@@ -397,6 +536,7 @@ function CasePanel({
             }}
           />
         </label>
+        <ErrorNotice error={actionError("flag")} />
         <Button
           variant="secondary"
           type="submit"
@@ -411,7 +551,7 @@ function CasePanel({
         onSubmit={(event) => {
           event.preventDefault();
           const outcome = notes.followUp.trim();
-          if (outcome && isReviewed && !newerVersion)
+          if (outcome && !closureBlockers.length && !action.isPending)
             action.mutate({
               action: "follow-up",
               body: { outcome, version: report.version },
@@ -428,12 +568,6 @@ function CasePanel({
             Follow-up complete: {report.followUpOutcome}
           </p>
         )}
-        {!isReviewed && (
-          <p className="text-sm text-slate-600">
-            Review the current report and available media before completing
-            follow-up.
-          </p>
-        )}
         <label>
           Follow-up outcome
           <textarea
@@ -447,6 +581,7 @@ function CasePanel({
             }}
           />
         </label>
+        <ErrorNotice error={actionError("outreach")} />
         <Button
           type="button"
           variant="secondary"
@@ -461,10 +596,24 @@ function CasePanel({
         >
           Record outreach
         </Button>
+        <div id={closureId}>
+          {closureBlockers.length > 0 && (
+            <div className="text-sm text-slate-700">
+              <p className="font-medium">Before completing follow-up:</p>
+              <ul className="list-disc pl-5">
+                {closureBlockers.map((blocker) => (
+                  <li key={blocker}>{blocker}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+        <ErrorNotice error={actionError("follow-up")} />
         <Button
           type="submit"
           className="justify-self-start"
-          disabled={action.isPending || newerVersion || !isReviewed}
+          aria-describedby={closureBlockers.length ? closureId : undefined}
+          disabled={action.isPending || closureBlockers.length > 0}
         >
           Complete follow-up
         </Button>

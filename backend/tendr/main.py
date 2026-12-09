@@ -1,7 +1,8 @@
 import logging
+from typing import Annotated
 
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import text
@@ -87,7 +88,7 @@ def session(identity: SignedIn) -> Session:
 
 @api.post("/auth/password")
 def password(body: Password, response: Response, identity: SignedIn) -> Session:
-    return security.change_password(*identity, body.password, response)
+    return security.change_password(*identity, body, response)
 
 
 @api.post("/auth/logout", status_code=204)
@@ -101,8 +102,12 @@ def patient_list(identity: Provider) -> list[Patient]:
 
 
 @api.get("/reports")
-def report_list(identity: Provider) -> list[Report]:
-    return reports.list_reports(*identity)
+def report_list(
+    identity: Provider,
+    offset: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> list[Report]:
+    return reports.list_reports(*identity, offset=offset, limit=limit)
 
 
 @api.post("/reports")
@@ -151,8 +156,12 @@ def playback(attachment_id: str, identity: Clinical) -> SignedUrl:
 
 
 @api.get("/triage")
-def triage_list(identity: Triager) -> list[Report]:
-    return reports.list_reports(*identity)
+def triage_list(
+    identity: Triager,
+    offset: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> list[Report]:
+    return reports.list_reports(*identity, offset=offset, limit=limit)
 
 
 @api.get("/triage/{report_id}")

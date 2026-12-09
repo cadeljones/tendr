@@ -126,6 +126,7 @@ report_versions = Table(
     Column("request_hash", Text),
     Column("observations", Text, nullable=False),
     Column("vitals", JSONB, nullable=False),
+    Column("published_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     UniqueConstraint("report_id", "idempotency_key", name="report_versions_report_key"),
 )
 report_version_media = Table(
@@ -135,7 +136,6 @@ report_version_media = Table(
     Column("version", Integer, primary_key=True),
     Column("position", Integer, primary_key=True),
     Column("attachment_id", Text, nullable=False),
-    Column("status", Text, nullable=False),
     ForeignKeyConstraint(
         ["report_id", "version"], ["report_versions.report_id", "report_versions.version"]
     ),

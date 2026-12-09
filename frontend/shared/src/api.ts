@@ -14,7 +14,7 @@ export type UploadStatus = Schema["UploadProgress"];
 export type Amendment = Schema["Amendment"];
 export type Claim = Schema["Claim"];
 export type Staff = Schema["Staff"];
-export type OfficePatient = Schema["OfficePatient"];
+export type OfficePatient = Patient;
 
 export interface TriageActions {
   review: Schema["Review"];
@@ -67,6 +67,14 @@ async function request<Result>(
 
 const segment = encodeURIComponent;
 
+function reportPage(path: string, offset?: number, limit?: number) {
+  if (offset === undefined && limit === undefined)
+    return request<Report[]>(path);
+  return request<Report[]>(
+    `${path}?offset=${offset ?? 0}&limit=${limit ?? 50}`,
+  );
+}
+
 export const api = {
   health: () => request<unknown>("/health"),
   login: (body: { username: string; password: string }) =>
@@ -83,7 +91,8 @@ export const api = {
     request<Session>("/auth/password", { password }, csrf),
   logout: (csrf: string) => request<unknown>("/auth/logout", {}, csrf),
   patients: () => request<Patient[]>("/patients"),
-  reports: () => request<Report[]>("/reports"),
+  reports: (offset?: number, limit?: number) =>
+    reportPage("/reports", offset, limit),
   submitReport: (body: SubmitReport, csrf: string) =>
     request<Report>("/reports", body, csrf),
   providerReport: (id: string) => request<Report>(`/reports/${segment(id)}`),
@@ -105,7 +114,8 @@ export const api = {
     request<Attachment>(`/uploads/${segment(id)}/complete`, {}, csrf),
   playback: (id: string) =>
     request<{ url: string }>(`/attachments/${segment(id)}/playback`),
-  triage: () => request<Report[]>("/triage"),
+  triage: (offset?: number, limit?: number) =>
+    reportPage("/triage", offset, limit),
   triageReport: (id: string) => request<Report>(`/triage/${segment(id)}`),
   triageVersions: (id: string) =>
     request<Report[]>(`/triage/${segment(id)}/versions`),

@@ -29,11 +29,12 @@ case "${1:-}" in
     ./scripts/openapi check
     ;;
   test)
-    docker compose build api provider
-    docker compose up -d --wait --wait-timeout 120 postgres redis storage
+    docker compose build api provider codec
+    docker compose up -d --wait --wait-timeout 120 postgres redis storage codec
     docker compose run --rm -T migrate
     docker compose run --rm --no-deps -T migrate uv run --no-sync alembic check
     docker compose run --rm --no-deps -T \
+      -v "${COMPOSE_PROJECT_NAME}_codec-socket:/run/tendr-codec:ro" \
       -e MIGRATION_DATABASE_URL=postgresql+psycopg://tendr_migrate:tendr-local-migrate@postgres/tendr \
       -e WORKER_DATABASE_URL=postgresql+psycopg://tendr_worker:tendr-local-worker@postgres/tendr \
       -e RELAY_DATABASE_URL=postgresql+psycopg://tendr_relay:tendr-local-relay@postgres/tendr \

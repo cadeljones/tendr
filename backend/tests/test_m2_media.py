@@ -2,16 +2,17 @@ import json
 import struct
 import subprocess
 from base64 import b64decode
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import httpx
 import pytest
-from sqlalchemy import select, update
+from botocore.exceptions import ClientError
+from sqlalchemy import select, text, update
 
 from tendr import storage, worker
 from tendr.db import engine
-from tendr.media_formats import HEIF, JPEG, VIDEO, convert_media
+from tendr.media_formats import HEIF, JPEG, MAX_BYTES, VIDEO, convert_media
 from tendr.schema import uploads
 from tests.conftest import sign_in
 from tests.test_media import clip as clip
@@ -182,6 +183,82 @@ async def upload_one_part(provider, headers, blob, upload_id, data):
 
 
 @pytest.mark.anyio
+async def test_reaper_rechecks_attachment_and_retries_object_deletion(
+    api, services, exif_jpeg, monkeypatch
+):
+    database = engine("MIGRATION_DATABASE_URL")
+    data = exif_jpeg.read_bytes()
+    async with api() as provider, httpx.AsyncClient() as blob:
+        headers = await sign_in(provider, "provider")
+        ids = []
+        originals = []
+        for name in ("expired", "attached", "recent"):
+            response = await create_upload(provider, headers, f"{name}.jpg", "", len(data))
+            assert response.status_code == 200, response.text
+            upload_id = response.json()["id"]
+            ids.append(upload_id)
+            await upload_one_part(provider, headers, blob, upload_id, data)
+            worker.work(upload_id)
+            with database.connect() as db:
+                row = db.execute(select(uploads).where(uploads.c.id == upload_id)).one()
+                assert row.status == "ready"
+                originals.append(storage.path(row.office_id, row.provider_id, row.id))
+        with database.begin() as db:
+            db.execute(
+                update(uploads)
+                .where(uploads.c.id.in_(ids[:2]))
+                .values(next_attempt_at=datetime.now(UTC) - timedelta(days=8))
+            )
+        work_db = engine("WORKER_DATABASE_URL")
+        with work_db.connect() as db:
+            candidates = set(
+                db.execute(text("SELECT id FROM public.expired_unattached_media()")).scalars()
+            )
+        assert candidates.intersection(ids) == set(ids[:2])
+        report = await submit_report(provider, headers, [ids[1]])
+        amended = await provider.post(
+            f"/api/reports/{report['id']}/amend",
+            headers=headers,
+            json={
+                "baseVersion": 1,
+                "idempotencyKey": str(uuid4()),
+                "observations": "Corrected without attachments",
+                "vitals": {"pulse": 70, "bloodPressure": "110/75"},
+                "attachmentIds": [],
+            },
+        )
+        assert amended.is_success, amended.text
+        with work_db.begin() as db:
+            db.execute(text("SELECT public.retire_unattached_media(:id)"), {"id": ids[1]})
+
+        client = storage.client()
+        delete = client.delete_object
+
+        def fail_derivative(**location):
+            if location == storage.derivative(originals[0], ".jpg"):
+                raise ClientError({"Error": {"Code": "ServiceUnavailable"}}, "DeleteObject")
+            return delete(**location)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(client, "delete_object", fail_derivative)
+            worker.sweep_completed()
+        assert (await provider.get(f"/api/uploads/{ids[0]}")).status_code == 404
+        assert storage.head(originals[0]) is None
+        assert storage.head(storage.derivative(originals[0], ".jpg")) is not None
+        with work_db.begin() as db:
+            reset = text(
+                "UPDATE media_maintenance.pending_deletes SET retry_at = now() WHERE id = :id"
+            )
+            assert db.execute(reset, {"id": ids[0]}).rowcount == 1
+        worker.sweep_completed()
+        assert storage.head(storage.derivative(originals[0], ".jpg")) is None
+        for upload_id, original in zip(ids[1:], originals[1:], strict=True):
+            assert (await provider.get(f"/api/uploads/{upload_id}")).status_code == 200
+            assert storage.head(original) is not None
+            assert storage.head(storage.derivative(original, ".jpg")) is not None
+
+
+@pytest.mark.anyio
 async def test_private_derivatives_and_independent_failures(
     api, services, iphone_like_mov, exif_jpeg
 ):
@@ -192,7 +269,7 @@ async def test_private_derivatives_and_independent_failures(
         for filename, mime in [("fake.png", ""), ("fake.jpg", "video/mp4"), ("../bad.mov", "")]:
             assert (await create_upload(provider, headers, filename, mime, 1)).status_code == 422
         assert (
-            await create_upload(provider, headers, "huge.mov", "", 64 * 1024 * 1024 + 1)
+            await create_upload(provider, headers, "huge.mov", "", MAX_BYTES + 1)
         ).status_code == 422
         files = [
             ("Phone.MOV", "Video/QuickTime; codecs=hvc1", mov),

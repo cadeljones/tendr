@@ -21,6 +21,9 @@ const session: Session = {
 
 const original: Report = {
   id: "report",
+  patientId: "patient",
+  submittedAt: "2026-12-09T09:00:00Z",
+  updatedAt: "2026-12-09T09:00:00Z",
   version: 1,
   patientName: "Demo Patient",
   observations: "Visit notes",
@@ -325,7 +328,7 @@ it("filters the queue and sends the displayed claim as the expected assignee", a
   expect(screen.queryByRole("option", { name: "Inactive staff" })).toBeNull();
   fireEvent.change(select, { target: { value: "other" } });
   fireEvent.click(screen.getByRole("button", { name: "Save assignment" }));
-  await screen.findByText("No cases match these filters.");
+  await screen.findByText("No loaded cases match these filters.");
   fireEvent.change(screen.getByLabelText("Queue assignment"), {
     target: { value: "all" },
   });
@@ -340,4 +343,164 @@ it("filters the queue and sends the displayed claim as the expected assignee", a
     { assigneeId: "other", expectedAssigneeId: session.user.id },
     { assigneeId: null, expectedAssigneeId: "other" },
   ]);
+});
+
+it("pins the chosen case and its draft through an arrival and filters, and focuses explicit selections", async () => {
+  const { stream } = mockStream();
+  const arrived = {
+    ...original,
+    id: "new",
+    patientName: "New Patient",
+    flagReason: "Call today",
+  };
+  let queue = [original];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url === "/api/triage") return Response.json(queue);
+      if (url === "/api/triage/report") return Response.json(original);
+      if (url === "/api/triage/new") return Response.json(arrived);
+      throw new Error(`Unexpected URL: ${url}`);
+    }),
+  );
+  render(
+    <AppRoot>
+      <Triage session={session} />
+    </AppRoot>,
+  );
+  const active = await screen.findByRole("region", {
+    name: "Active case: Demo Patient",
+  });
+  fireEvent.change(await within(active).findByLabelText("Flag reason"), {
+    target: { value: "Draft reason" },
+  });
+  queue = [arrived, original];
+  act(() => stream.dispatchEvent(new Event("invalidate")));
+  await screen.findByRole("button", { name: /New Patient/ });
+  fireEvent.change(screen.getByLabelText("Queue status"), {
+    target: { value: "high-risk" },
+  });
+  expect(screen.queryByRole("button", { name: /Demo Patient/ })).toBeNull();
+  expect(
+    screen.getByRole("region", { name: "Active case: Demo Patient" }),
+  ).toBe(active);
+  expect(
+    within(active).getByLabelText<HTMLTextAreaElement>("Flag reason").value,
+  ).toBe("Draft reason");
+  fireEvent.click(screen.getByRole("button", { name: /New Patient/ }));
+  expect(document.activeElement).toBe(
+    screen.getByRole("region", { name: "Active case: New Patient" }),
+  );
+});
+
+it("blocks closure for pending or unavailable media until its reason is saved", async () => {
+  const { stream } = mockStream();
+  let report = original;
+  let attempts = 0;
+  const close = vi.fn();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url === "/api/triage") return Response.json([report]);
+      if (url === "/api/triage/report") return Response.json(report);
+      if (url === "/api/triage/report/dispose-media") {
+        attempts += 1;
+        if (attempts === 1)
+          return Response.json({ detail: "Try saving again" }, { status: 409 });
+        report = {
+          ...report,
+          attachments: [
+            {
+              ...report.attachments[0],
+              dispositionReason: "Provider could not recover file",
+            },
+          ],
+        };
+        return Response.json(report);
+      }
+      if (url === "/api/triage/report/follow-up") {
+        close();
+        report = { ...report, followUpOutcome: "Called the patient" };
+        return Response.json(report);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    }),
+  );
+  render(
+    <AppRoot>
+      <Triage session={session} />
+    </AppRoot>,
+  );
+  const closure = await screen.findByRole<HTMLButtonElement>("button", {
+    name: "Complete follow-up",
+  });
+  fireEvent.change(screen.getByLabelText("Follow-up outcome"), {
+    target: { value: "Called the patient" },
+  });
+  expect(closure.disabled).toBe(true);
+  expect(
+    screen.getByText("Wait for uploads or previews to finish."),
+  ).toBeTruthy();
+  report = {
+    ...report,
+    attachments: [{ ...report.attachments[0], status: "failed" }],
+  };
+  act(() => stream.dispatchEvent(new Event("invalidate")));
+  await screen.findByText("Save a reason for each unavailable attachment.");
+  expect(closure.disabled).toBe(true);
+  const reason = screen.getByLabelText("Unavailability reason");
+  const form = within(reason.closest("form")!);
+  fireEvent.change(reason, {
+    target: { value: "Provider could not recover file" },
+  });
+  fireEvent.click(form.getByRole("button", { name: "Save reason" }));
+  expect((await form.findByRole("alert")).textContent).toBe("Try saving again");
+  expect(close).not.toHaveBeenCalled();
+  fireEvent.click(form.getByRole("button", { name: "Save reason" }));
+  await screen.findByText(
+    "Saved unavailability reason: Provider could not recover file",
+  );
+  await waitFor(() => expect(closure.disabled).toBe(false));
+  fireEvent.click(closure);
+  await screen.findByText("Follow-up complete: Called the patient");
+  expect(close).toHaveBeenCalledTimes(1);
+});
+
+it("loads the next queue page without rereading or duplicating existing cases", async () => {
+  mockStream();
+  const firstPage = [
+    original,
+    ...Array.from({ length: 49 }, (_, index) => ({
+      ...original,
+      id: `case-${index}`,
+      patientName: `Patient ${index}`,
+    })),
+  ];
+  const next = { ...original, id: "next", patientName: "Next patient" };
+  const requests: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url === "/api/triage/report") return Response.json(original);
+      requests.push(url);
+      if (url === "/api/triage") return Response.json(firstPage);
+      if (url === "/api/triage?offset=50&limit=50")
+        return Response.json([original, next]);
+      throw new Error(`Unexpected URL: ${url}`);
+    }),
+  );
+  render(
+    <AppRoot>
+      <Triage session={session} />
+    </AppRoot>,
+  );
+  await screen.findByText(
+    "Filters and priority order apply to loaded cases only.",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Load more cases" }));
+  await screen.findByRole("button", { name: /Next patient/ });
+  expect(screen.getAllByRole("button", { name: /Demo Patient/ })).toHaveLength(
+    1,
+  );
+  expect(requests).toEqual(["/api/triage", "/api/triage?offset=50&limit=50"]);
 });

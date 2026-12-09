@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { api } from "@tendr/shared/api";
 import type { Session } from "@tendr/shared/api";
 import { Button, ErrorNotice, Panel } from "@tendr/shared/ui";
@@ -19,7 +19,7 @@ export function OfficeSettings({ session }: { session: Session }) {
     queryFn: api.officePatients,
   });
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>(null);
+  const [error, setError] = useState<{ target: string; failure: unknown }>();
   const [notice, setNotice] = useState("");
   const [credential, setCredential] = useState<Credential | null>(null);
   const [username, setUsername] = useState("");
@@ -29,28 +29,53 @@ export function OfficeSettings({ session }: { session: Session }) {
     operation: "reset" | "revoke";
   }>();
   const csrf = session.csrfToken;
+  const settingsHeading = useRef<HTMLHeadingElement>(null);
+  const credentialHeading = useRef<HTMLHeadingElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (credential) credentialHeading.current?.focus();
+    else if (confirmation && !busy) cancelButton.current?.focus();
+    else if (!busy && returnFocus.current) {
+      if (returnFocus.current.isConnected) returnFocus.current.focus();
+      else
+        (
+          document.getElementById(returnFocus.current.id) ??
+          settingsHeading.current
+        )?.focus();
+      returnFocus.current = null;
+    }
+  }, [busy, confirmation, credential]);
 
-  async function submit(operation: () => Promise<OfficeResult>) {
+  async function submit(
+    target: string,
+    operation: () => Promise<OfficeResult>,
+  ) {
     if (busy || credential) return;
     setBusy(true);
-    setError(null);
+    setError(undefined);
     setNotice("");
     try {
       const result = await operation();
       if (typeof result === "string") setNotice(result);
       else setCredential(result);
     } catch (failure) {
-      setError(failure);
+      setError({ target, failure });
     } finally {
       await client.invalidateQueries({ queryKey: ["triage"] });
       setBusy(false);
     }
   }
 
+  function formError(target: string) {
+    return error?.target === target ? error.failure : null;
+  }
+
   return (
     <Panel className="grid gap-4">
-      <h2 className="text-xl font-semibold">Office settings</h2>
-      <ErrorNotice error={error} />
+      <h2 ref={settingsHeading} tabIndex={-1} className="text-xl font-semibold">
+        Office settings
+      </h2>
       {notice && <p role="status">{notice}</p>}
       {credential && (
         <section
@@ -58,12 +83,12 @@ export function OfficeSettings({ session }: { session: Session }) {
           aria-label="New sign-in credential"
         >
           <div role="status" className="grid gap-1">
-            <h3 className="font-semibold">
+            <h3 ref={credentialHeading} tabIndex={-1} className="font-semibold">
               One-time password for {credential.username}
             </h3>
             <p>
-              Share it securely with the account holder. It won’t be shown again
-              after dismissal.
+              Share it securely with the account holder. It works once, expires
+              after 24 hours, and won’t be shown again after dismissal.
             </p>
             <code className="break-all font-semibold">
               {credential.temporaryPassword}
@@ -91,7 +116,10 @@ export function OfficeSettings({ session }: { session: Session }) {
               const name = username.trim();
               const role = new FormData(event.currentTarget).get("role");
               if (!name || (role !== "provider" && role !== "triager")) return;
-              void submit(async () => {
+              returnFocus.current = event.currentTarget.querySelector(
+                'button[type="submit"]',
+              );
+              void submit("create", async () => {
                 const account = await api.createStaff(
                   { username: name, role },
                   csrf,
@@ -121,6 +149,7 @@ export function OfficeSettings({ session }: { session: Session }) {
                 <option value="triager">Office staff</option>
               </select>
             </label>
+            <ErrorNotice error={formError("create")} />
             <Button type="submit" className="justify-self-start">
               Create account
             </Button>
@@ -150,30 +179,45 @@ export function OfficeSettings({ session }: { session: Session }) {
                     account.id !== session.user.id &&
                     (confirmation?.id === account.id ? (
                       <div className="grid gap-2">
-                        <p>
+                        <p role="status">
                           {confirmation.operation === "reset"
                             ? "Reset this password and revoke existing sessions?"
                             : "Revoke this account’s access?"}
                         </p>
+                        <ErrorNotice
+                          error={formError(
+                            `${account.id}:${confirmation.operation}`,
+                          )}
+                        />
                         <div className="flex flex-wrap gap-2">
                           <Button
+                            variant={
+                              confirmation.operation === "revoke"
+                                ? "danger"
+                                : "primary"
+                            }
                             onClick={() => {
                               const operation = confirmation.operation;
-                              setConfirmation(undefined);
-                              void submit(async () => {
-                                if (operation === "reset") {
-                                  const result = await api.resetStaff(
-                                    account.id,
-                                    csrf,
-                                  );
-                                  return {
-                                    username: account.username,
-                                    temporaryPassword: result.temporaryPassword,
-                                  };
-                                }
-                                await api.revokeStaff(account.id, csrf);
-                                return `Revoked ${account.username}.`;
-                              });
+                              void submit(
+                                `${account.id}:${operation}`,
+                                async () => {
+                                  if (operation === "reset") {
+                                    const result = await api.resetStaff(
+                                      account.id,
+                                      csrf,
+                                    );
+                                    setConfirmation(undefined);
+                                    return {
+                                      username: account.username,
+                                      temporaryPassword:
+                                        result.temporaryPassword,
+                                    };
+                                  }
+                                  await api.revokeStaff(account.id, csrf);
+                                  setConfirmation(undefined);
+                                  return `Revoked ${account.username}.`;
+                                },
+                              );
                             }}
                           >
                             {confirmation.operation === "reset"
@@ -181,8 +225,12 @@ export function OfficeSettings({ session }: { session: Session }) {
                               : "Confirm revoke"}
                           </Button>
                           <Button
+                            ref={cancelButton}
                             variant="secondary"
-                            onClick={() => setConfirmation(undefined)}
+                            onClick={() => {
+                              setError(undefined);
+                              setConfirmation(undefined);
+                            }}
                           >
                             Cancel
                           </Button>
@@ -192,25 +240,31 @@ export function OfficeSettings({ session }: { session: Session }) {
                       <div className="flex flex-wrap gap-2">
                         <Button
                           variant="secondary"
+                          id={`account-reset-${account.id}`}
                           aria-label={`Reset password for ${account.username}`}
-                          onClick={() =>
+                          onClick={(event) => {
+                            returnFocus.current = event.currentTarget;
+                            setError(undefined);
                             setConfirmation({
                               id: account.id,
                               operation: "reset",
-                            })
-                          }
+                            });
+                          }}
                         >
                           Reset password
                         </Button>
                         <Button
-                          variant="secondary"
+                          variant="danger"
+                          id={`account-revoke-${account.id}`}
                           aria-label={`Revoke ${account.username}`}
-                          onClick={() =>
+                          onClick={(event) => {
+                            returnFocus.current = event.currentTarget;
+                            setError(undefined);
                             setConfirmation({
                               id: account.id,
                               operation: "revoke",
-                            })
-                          }
+                            });
+                          }}
                         >
                           Revoke
                         </Button>
@@ -235,7 +289,7 @@ export function OfficeSettings({ session }: { session: Session }) {
               event.preventDefault();
               const name = patientName.trim();
               if (name)
-                void submit(async () => {
+                void submit("patient", async () => {
                   const patient = await api.createPatient({ name }, csrf);
                   setPatientName("");
                   return `Created patient ${patient.name}.`;
@@ -252,6 +306,7 @@ export function OfficeSettings({ session }: { session: Session }) {
                 onChange={(event) => setPatientName(event.target.value)}
               />
             </label>
+            <ErrorNotice error={formError("patient")} />
             <Button type="submit" className="justify-self-start">
               Create patient
             </Button>

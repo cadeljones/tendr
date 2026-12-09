@@ -20,16 +20,20 @@ test("an open triage tab receives a browser amendment and iPhone-format media @m
   const provider = await browser.newPage({ baseURL });
   const reviewer = await browser.newPage({ baseURL });
   try {
-    await signIn(provider, "provider", "provider", "provider-demo-2026!");
     await signIn(reviewer, "triage", "triager", "triager-demo-2026!");
     await expect(reviewer.getByText("Live updates connected")).toBeVisible();
     const session = await reviewer.request.get("/api/auth/session");
     const triageHeaders = { "X-CSRF-Token": (await session.json()).csrfToken };
+    const patientName = `Synthetic amendment patient ${Date.now()}`;
+    const patient = await reviewer.request.post("/api/office/patients", {
+      headers: triageHeaders,
+      data: { name: patientName },
+    });
+    expect(patient.status()).toBe(200);
+    await signIn(provider, "provider", "provider", "provider-demo-2026!");
 
     const observations = `First synthetic observation ${Date.now()}`;
-    await provider
-      .getByRole("combobox")
-      .selectOption({ label: "Robin Example" });
+    await provider.getByRole("combobox").selectOption({ label: patientName });
     await provider.getByLabel("Observations").fill(observations);
     await provider.getByLabel("Pulse").fill("78");
     await provider.getByLabel("Blood pressure").fill("120/80");
@@ -45,8 +49,7 @@ test("an open triage tab receives a browser amendment and iPhone-format media @m
     const { id } = await submitted.json();
 
     await reviewer
-      .getByRole("button", { name: /Robin Example/ })
-      .first()
+      .getByRole("button", { name: new RegExp(patientName) })
       .click();
     await expect(
       reviewer.getByText(observations, { exact: true }),
@@ -193,13 +196,18 @@ test("office patients are available to a new provider without assignment @m2", a
     await patients.getByRole("button", { name: "Create patient" }).click();
     await expect(office.getByText(`Created patient ${patient}.`)).toBeVisible();
 
-    await signIn(provider, "provider", username, oneTime!);
+    // Following the wrong portal link must not strand a first-time user.
+    await signIn(provider, "triage", username, oneTime!);
     await expect(
       provider.getByRole("button", { name: "Set password" }),
     ).toBeVisible();
     expect((await provider.request.get("/api/patients")).status()).toBe(403);
     await provider.getByLabel("New password").fill("synthetic-provider-2026!");
+    await provider
+      .getByLabel(/Confirm.*password/i)
+      .fill("synthetic-provider-2026!");
     await provider.getByRole("button", { name: "Set password" }).click();
+    await provider.locator('a[href="/provider/"]').click();
     await provider.getByRole("combobox").selectOption({ label: patient });
 
     await accounts.getByRole("button", { name: `Revoke ${username}` }).click();

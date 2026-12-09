@@ -13,6 +13,8 @@ Requires Docker Compose 2.24.4 or newer. Defaults are `http://localhost:18880` a
 
 Staging uses a different session cookie from the development demo. For an HTTPS preview, set the exact browser origin in `TENDR_BROWSER_ORIGINS` and the browser-reachable signed endpoint in `TENDR_S3_PUBLIC_ENDPOINT`; the API then marks staging cookies `Secure`.
 
+For Tailscale Serve, use the private Unix sockets in the project’s `tailscale-ingress` volume, not the published TCP ports. Set `mountpoint` from `docker volume inspect --format '{{.Mountpoint}}' "${TENDR_STAGE_PROJECT:-tendr-stage}_tailscale-ingress"`. Point Serve’s HTTPS app and storage handlers at `unix:${mountpoint}/http.sock` and `unix:${mountpoint}/storage.sock` respectively; set the HTTPS URLs as above. Serve must be able to access the sockets (mode `0600`); do not broaden their permissions or mount the volume into untrusted containers. Serve supplies the tailnet peer IP there. Caddy ignores incoming forwarding headers on TCP, where NAT or another proxy may collapse clients to one address.
+
 Run `python3 tests/staging-rehearsal.py` to automate the cross-replica upload, worker restart, and paired restore on two disposable projects. This operational check needs host Python 3. It removes only the projects it creates.
 
 ## Rehearse a restore
@@ -27,3 +29,5 @@ export TENDR_STAGE_PROJECT=tendr-stage-restore TENDR_HTTP_PORT=18890 TENDR_STORA
 ```
 
 Check from the restored triage app that the report, review state and media are available, with new authorized playback URLs. A database-only restore is insufficient. The copy is a local SeaweedFS rehearsal; a hosted restore needs the selected database and S3 backup mechanisms and an independently tested recovery procedure.
+
+Restore discards every session (including setup sessions), temporary password, and permanent password. Only active canonical demo accounts regain the documented synthetic defaults. Restored non-demo accounts remain disabled, even if the snapshot shows them as active: independently reconcile current office, role, and revocation status before provisioning new identities and issuing fresh temporary passwords. Never enable those restored rows from snapshot data alone.

@@ -19,6 +19,10 @@ In v1, both account-management capabilities come with the office-staff role. The
 - **API authorization plus RLS.** Apply role, membership and scope checks to reports, upload and playback, and SSE. Run the API as a non-owner without `BYPASSRLS`, set identity per transaction, and use separate migration and service roles. Use opaque Postgres sessions, `HttpOnly` cookies (`Secure` in production), CSRF protection and sign-in throttling. Revalidate SSE on events and periodically while idle. Revocation or office deactivation removes affected access, including sessions and live subscriptions, without deleting records or audit history.
 - **Audit access and state changes.** Record actor, target, office, time and outcome for provisioning, resets, activation, revocation, office changes, report/media access, and workflow changes. Restrict audit access; keep clinical contents, credentials, and signed URLs out of operational logs, traces, and job payloads.
 
+Sign-in attempts reserve capacity in shared Postgres before verification: 30 per IP and 15 per case-normalized username per five minutes. Bounded shards recycle expired entries and fail closed when full. Only the isolated Docker gateway hop supplies the client IP; staging can accept Tailscale Serve over its private socket. Setup sessions can set a password once without the consumed temporary credential. An established session needs the current password to change it, and a change revokes all prior sessions. See [access tests](../../backend/tests/test_access.py).
+
+[Synthetic staging restores](../staging.md#rehearse-a-restore) discard sessions and credentials inside the restore transaction. Non-demo accounts stay disabled; reconcile authorization against a trusted source before provisioning fresh identities. A snapshot cannot establish who still has access.
+
 ## Tradeoff and revisit
 
 Temporary passwords avoid a mail dependency but make staff responsible for secure handoff and recovery. M1 uses a username as the account identifier, so sign-in does not require collecting an email address. Review password-only access before using real patient data.

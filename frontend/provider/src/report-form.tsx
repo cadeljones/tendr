@@ -9,25 +9,46 @@ import { mediaAccept } from "./upload";
 
 export const reportKey = ["provider", "reports"];
 const maxFiles = 20;
+type DraftFields = {
+  observations: string;
+  pulse: string;
+  bloodPressure: string;
+};
+
+const fieldLabels: Record<keyof DraftFields, string> = {
+  observations: "Observations",
+  pulse: "Pulse",
+  bloodPressure: "Blood pressure",
+};
+
+function reportFields(report: Report): DraftFields {
+  return {
+    observations: report.observations,
+    pulse: String(report.vitals.pulse),
+    bloodPressure: report.vitals.bloodPressure,
+  };
+}
 
 export function ReportForm({
   session,
-  base,
-  currentVersion,
+  initialBase,
+  latest,
   onClose,
 }: {
   session: Session;
-  base?: Report;
-  currentVersion?: number;
+  initialBase?: Report;
+  latest?: Report;
   onClose: () => void;
 }) {
   const client = useQueryClient();
+  const [base, setBase] = useState(initialBase);
   const patients = useQuery({
     queryKey: ["provider", "patients"],
     queryFn: api.patients,
     enabled: !base,
   });
-  const [patientId, setPatientId] = useState(base?.patientId ?? "");
+  const [selectedPatientId, setPatientId] = useState("");
+  const patientId = base ? base.patientId : selectedPatientId;
   const [observations, setObservations] = useState(base?.observations ?? "");
   const [pulse, setPulse] = useState(base ? String(base.vitals.pulse) : "");
   const [bloodPressure, setBloodPressure] = useState(
@@ -56,15 +77,6 @@ export function ReportForm({
           )
         : api.submitReport({ ...body, patientId }, session.csrfToken),
     onSuccess: (report) => {
-      client.setQueryData<Report[]>(reportKey, (previous) =>
-        previous?.some(({ id }) => id === report.id)
-          ? previous.map((item) =>
-              item.id === report.id && item.version <= report.version
-                ? report
-                : item,
-            )
-          : [report, ...(previous ?? [])],
-      );
       client.setQueryData<Report>(
         [...reportKey, report.id, "current"],
         (previous) =>
@@ -91,8 +103,68 @@ export function ReportForm({
   const active = uploads.files.some(({ state }) => state === "active");
   const paused = uploads.files.some(({ state }) => state === "paused");
   const frozen = submit.isPending || submit.isSuccess;
-  const stale =
-    base && currentVersion !== undefined && currentVersion > base.version;
+  const newer =
+    base && latest && latest.version > base.version ? latest : undefined;
+  const versionConflict =
+    base &&
+    submit.error instanceof ApiError &&
+    submit.error.status === 409 &&
+    /changed/i.test(submit.error.message);
+  const dirty =
+    active ||
+    paused ||
+    (!submit.isSuccess &&
+      (uploads.files.length > 0 ||
+        removed.length > 0 ||
+        observations !== (base?.observations ?? "") ||
+        pulse !== (base ? String(base.vitals.pulse) : "") ||
+        bloodPressure !== (base?.vitals.bloodPressure ?? "")));
+  useEffect(() => {
+    if (!dirty) return;
+    function beforeUnload(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    function beforeLeave(event: Event) {
+      event.stopImmediatePropagation();
+      if (
+        !window.confirm(
+          "Leave this draft? Unsent changes and unfinished uploads will be lost.",
+        )
+      )
+        event.preventDefault();
+    }
+    window.addEventListener("beforeunload", beforeUnload);
+    window.addEventListener("tendr:leave", beforeLeave);
+    return () => {
+      window.removeEventListener("beforeunload", beforeUnload);
+      window.removeEventListener("tendr:leave", beforeLeave);
+    };
+  }, [dirty]);
+
+  function close() {
+    if (
+      (active || paused) &&
+      !window.confirm(
+        "Leave without finishing these uploads? The remaining files won’t reach triage.",
+      )
+    )
+      return;
+    onClose();
+  }
+
+  function reapply(newBase: Report, fields: DraftFields) {
+    // Docs: docs/domains/visit.md#amend-a-report
+    const latestIds = new Set(newBase.attachments.map(({ id }) => id));
+    setRemoved((previous) => previous.filter((id) => latestIds.has(id)));
+    uploads.keepAsAdditions(latestIds);
+    setObservations(fields.observations);
+    setPulse(fields.pulse);
+    setBloodPressure(fields.bloodPressure);
+    setBase(newBase);
+    submit.reset();
+    setLimitError(undefined);
+  }
 
   function selectFiles(selected: File[], replaces?: string) {
     if (!selected.length) return;
@@ -112,7 +184,15 @@ export function ReportForm({
 
   function submitReport(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (frozen || undeclared || (!base && !patientId)) return;
+    if (
+      frozen ||
+      newer ||
+      versionConflict ||
+      undeclared ||
+      !patientId ||
+      fileCount > maxFiles
+    )
+      return;
 
     const body = {
       observations: observations.trim(),
@@ -125,7 +205,11 @@ export function ReportForm({
       ],
     };
     if (!body.observations || !body.vitals.bloodPressure) return;
-    const payload = JSON.stringify({ ...body, patientId });
+    const payload = JSON.stringify({
+      ...body,
+      patientId,
+      baseVersion: base?.version,
+    });
     if (submitAttempt.current?.payload !== payload) {
       submitAttempt.current = { payload, key: crypto.randomUUID() };
     }
@@ -151,13 +235,6 @@ export function ReportForm({
             selected files stay in this tab only.
           </p>
         </div>
-        {stale && !submit.isSuccess && (
-          <p role="status">
-            Version {currentVersion} is now current. This draft still uses
-            version {base.version}; the server won’t overwrite the newer
-            version.
-          </p>
-        )}
         {!base && (
           <>
             <ErrorNotice error={patients.error} />
@@ -167,7 +244,7 @@ export function ReportForm({
                 required
                 value={patientId}
                 disabled={
-                  frozen || !!uploads.files.length || patients.isPending
+                  frozen || !!uploads.files.length || !patients.data?.length
                 }
                 onChange={(event) => setPatientId(event.target.value)}
               >
@@ -183,6 +260,15 @@ export function ReportForm({
                 ))}
               </select>
             </label>
+            {!patients.isPending && patients.data?.length === 0 && (
+              <p role="status">
+                No patients are listed. Ask your office to add the patient
+                before submitting.
+              </p>
+            )}
+            {!frozen && uploads.files.length > 0 && (
+              <p>Remove the selected files to switch patients.</p>
+            )}
           </>
         )}
         <label>
@@ -272,21 +358,19 @@ export function ReportForm({
                           >
                             Remove {attachment.filename}
                           </Button>
-                          {patientId && (
-                            <label>
-                              Replace {attachment.filename}
-                              <input
-                                type="file"
-                                accept={mediaAccept}
-                                onChange={(event) =>
-                                  selectFiles(
-                                    Array.from(event.target.files ?? []),
-                                    attachment.id,
-                                  )
-                                }
-                              />
-                            </label>
-                          )}
+                          <label>
+                            Replace {attachment.filename}
+                            <input
+                              type="file"
+                              accept={mediaAccept}
+                              onChange={(event) =>
+                                selectFiles(
+                                  Array.from(event.target.files ?? []),
+                                  attachment.id,
+                                )
+                              }
+                            />
+                          </label>
                         </>
                       ))}
                   </li>
@@ -302,7 +386,6 @@ export function ReportForm({
             type="file"
             multiple
             accept={mediaAccept}
-            aria-label="Video"
             aria-describedby={formatsId}
             disabled={!patientId || frozen || fileCount >= maxFiles}
             onChange={(event) =>
@@ -313,10 +396,13 @@ export function ReportForm({
         <p id={formatsId} className="text-sm text-slate-600">
           Add videos or photos from your library: MP4, MOV, JPEG, HEIC, or HEIF.{" "}
           {fileCount} of {maxFiles} attachments selected.
+          {!patientId && " Select a patient to add files."}
+          {fileCount >= maxFiles && " Remove files before adding more."}
         </p>
-        {base && !patientId && (
+        {fileCount > maxFiles && (
           <p role="status">
-            This report does not include a patient ID for new uploads.
+            Remove enough attachments to stay within the limit before
+            submitting.
           </p>
         )}
         <ErrorNotice error={limitError} />
@@ -343,7 +429,42 @@ export function ReportForm({
             ))}
           </ul>
         )}
-        <ErrorNotice error={submit.error} />
+        {!versionConflict && <ErrorNotice error={submit.error} />}
+        {base && newer && !submit.isSuccess && (
+          <AmendmentReview
+            key={newer.version}
+            base={base}
+            latest={newer}
+            draft={{ observations, pulse, bloodPressure }}
+            keepsReplacementAsAddition={uploads.files.some(
+              ({ replaces }) =>
+                replaces &&
+                !newer.attachments.some(({ id }) => id === replaces),
+            )}
+            disabled={submit.isPending}
+            onApply={(fields) => reapply(newer, fields)}
+          />
+        )}
+        {base && versionConflict && !newer && (
+          <div className="grid gap-2">
+            <p role="alert">
+              This report changed. Your draft is still here. Load the latest
+              version to review your changes.
+            </p>
+            <Button
+              variant="secondary"
+              className="justify-self-start"
+              onClick={() =>
+                void client.refetchQueries({
+                  queryKey: [...reportKey, base.id, "current"],
+                  exact: true,
+                })
+              }
+            >
+              Load latest version
+            </Button>
+          </div>
+        )}
         {submit.isSuccess ? (
           <>
             <p role="status" className="font-semibold text-teal-900">
@@ -361,7 +482,7 @@ export function ReportForm({
               variant="secondary"
               disabled={active}
               className="justify-self-start"
-              onClick={onClose}
+              onClick={close}
             >
               {base ? "Finish amendment" : "Start another report"}
             </Button>
@@ -370,8 +491,8 @@ export function ReportForm({
           <>
             {undeclared && (
               <p role="status">
-                Wait for each file to be declared, or remove files that cannot
-                start.
+                Wait for each upload to start. If a file can’t start, retry its
+                upload or remove it.
               </p>
             )}
             {submit.isPending && (
@@ -380,7 +501,14 @@ export function ReportForm({
             <Button
               type="submit"
               className="justify-self-start"
-              disabled={submit.isPending || (!base && !patientId) || undeclared}
+              disabled={
+                submit.isPending ||
+                !patientId ||
+                undeclared ||
+                !!newer ||
+                !!versionConflict ||
+                fileCount > maxFiles
+              }
             >
               {base ? "Submit amendment" : "Submit report"}
             </Button>
@@ -389,7 +517,7 @@ export function ReportForm({
                 variant="secondary"
                 disabled={submit.isPending}
                 className="justify-self-start"
-                onClick={onClose}
+                onClick={close}
               >
                 Discard amendment draft
               </Button>
@@ -398,5 +526,119 @@ export function ReportForm({
         )}
       </form>
     </Panel>
+  );
+}
+
+function AmendmentReview({
+  base,
+  latest,
+  draft,
+  keepsReplacementAsAddition,
+  disabled,
+  onApply,
+}: {
+  base: Report;
+  latest: Report;
+  draft: DraftFields;
+  keepsReplacementAsAddition: boolean;
+  disabled: boolean;
+  onApply: (fields: DraftFields) => void;
+}) {
+  const [choices, setChoices] = useState<
+    Partial<Record<keyof DraftFields, string>>
+  >({});
+  const before = reportFields(base);
+  const current = reportFields(latest);
+  const fields = (Object.keys(fieldLabels) as (keyof DraftFields)[]).map(
+    (key) => {
+      const edited = draft[key].trim() !== before[key];
+      const changed = current[key] !== before[key];
+      const conflict = edited && changed && draft[key].trim() !== current[key];
+      return { key, edited, conflict };
+    },
+  );
+  const newAttachments = latest.attachments.filter(
+    ({ id }) => !base.attachments.some((original) => original.id === id),
+  );
+
+  return (
+    <section
+      className="grid gap-3 rounded-lg border border-amber-400 bg-amber-50 p-3"
+      aria-label="Review newer report"
+    >
+      <h3 className="font-semibold" role="status">
+        Version {latest.version} is now current.
+      </h3>
+      <p>
+        Review the latest values and choose what to keep where both versions
+        changed. Applying these choices updates this draft only. Nothing is sent
+        until you submit again.
+      </p>
+      {fields.map(({ key, edited, conflict }) => (
+        <div key={key} className="grid gap-1 break-words">
+          <h4 className="font-medium">{fieldLabels[key]}</h4>
+          <p className="whitespace-pre-wrap">Latest: {current[key]}</p>
+          {edited && (
+            <p className="whitespace-pre-wrap">Your draft: {draft[key]}</p>
+          )}
+          {conflict ? (
+            <label>
+              Choose {fieldLabels[key].toLowerCase()} for this amendment
+              <select
+                value={choices[key] ?? ""}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setChoices((previous) => ({ ...previous, [key]: value }));
+                }}
+              >
+                <option value="">Choose which value to keep</option>
+                <option value="latest">Keep latest value</option>
+                <option value="draft">Use my draft value</option>
+              </select>
+            </label>
+          ) : (
+            <p className="text-sm text-slate-700">
+              {edited
+                ? "Your edit will carry over."
+                : "The latest value will be kept."}
+            </p>
+          )}
+        </div>
+      ))}
+      {newAttachments.length > 0 && (
+        <p className="break-all">
+          Newer attachments will be kept:{" "}
+          {newAttachments.map(({ filename }) => filename).join(", ")}.
+        </p>
+      )}
+      <p>
+        Your selected files stay in this draft. Removals and replacements apply
+        only to the same files still on the latest version.
+      </p>
+      {keepsReplacementAsAddition && (
+        <p>
+          If an original is no longer on the latest version, your replacement
+          becomes an added file.
+        </p>
+      )}
+      <Button
+        variant="secondary"
+        className="justify-self-start"
+        disabled={
+          disabled ||
+          fields.some(({ key, conflict }) => conflict && !choices[key])
+        }
+        onClick={() => {
+          const next = { ...current };
+          for (const { key, edited, conflict } of fields) {
+            if (edited && (!conflict || choices[key] === "draft"))
+              next[key] = draft[key];
+          }
+          onApply(next);
+        }}
+      >
+        Apply choices to version {latest.version} draft
+      </Button>
+    </section>
   );
 }

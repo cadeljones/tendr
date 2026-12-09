@@ -3,8 +3,9 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import insert, select, update
+from sqlalchemy import func, insert, select, update
 
+from tendr import storage
 from tendr.db import engine
 from tendr.schema import audit, case_history, report_versions, uploads, users
 from tendr.security import PASSWORDS, Actor, scope
@@ -114,6 +115,12 @@ async def test_amendment_history_and_versioned_closure(api, postgres):
         assert amended.status_code == 200, amended.text
         corrected = amended.json()
         assert corrected["version"] == 2
+        assert initial["patientId"] == corrected["patientId"] == "demo-patient"
+        assert initial["submittedAt"] == initial["updatedAt"] == corrected["submittedAt"]
+        submitted_at = datetime.fromisoformat(initial["updatedAt"])
+        updated_at = datetime.fromisoformat(corrected["updatedAt"])
+        assert submitted_at.tzinfo is not None and updated_at.tzinfo is not None
+        assert updated_at > submitted_at
         assert corrected["history"] == [] and corrected["assigneeId"] is None
         detail = (await triager.get(case_url)).json()
         assert detail["followUpOutcome"] is None
@@ -240,22 +247,28 @@ async def test_claim_compare_and_swap(api, postgres):
 
 
 @pytest.mark.anyio
-async def test_media_membership_frozen_and_scoped_to_current_review(api, postgres):
+async def test_media_membership_frozen_and_scoped_to_current_review(api, postgres, monkeypatch):
     clip = seed_attachment("clip.MOV")
     image = seed_attachment("picture.HEIC", status="failed")
     new_image = seed_attachment("another.jpg", status="ready")
     oversize = [seed_attachment(f"big-{index}.mp4", size=64 * 1024 * 1024) for index in range(3)]
+    monkeypatch.setattr(storage, "head", lambda location: {"ContentType": "video/mp4"})
+    monkeypatch.setattr(storage, "sign_playback", lambda location: "https://storage.test/signed")
     async with api() as provider, api() as triager:
         provider_headers = await sign_in(provider, "provider")
         triage_headers = await sign_in(triager, "triager")
+        initial_payload = submission([clip, image])
         original = await provider.post(
-            "/api/reports", headers=provider_headers, json=submission([clip, image])
+            "/api/reports", headers=provider_headers, json=initial_payload
         )
         assert original.status_code == 200, original.text
         report = original.json()
         assert [media["kind"] for media in report["attachments"]] == ["video", "image"]
+        assert report["attachments"][0]["status"] == "pending"
         provider_url = f"/api/reports/{report['id']}"
         case_url = f"/api/triage/{report['id']}"
+        playback_url = f"/api/attachments/{clip}/playback"
+        assert (await triager.get(playback_url)).status_code == 409
         assert (
             await provider.post("/api/reports", headers=provider_headers, json=submission([clip]))
         ).status_code == 404
@@ -267,7 +280,13 @@ async def test_media_membership_frozen_and_scoped_to_current_review(api, postgre
         with engine("MIGRATION_DATABASE_URL").begin() as db:
             db.execute(update(uploads).where(uploads.c.id == clip).values(status="ready"))
         assert (await provider.get(provider_url)).json()["attachments"][0]["status"] == "ready"
-        assert (await provider.get(provider_url + "/versions")).json() == [report]
+        historical = report | {
+            "attachments": [
+                report["attachments"][0] | {"status": "ready"},
+                report["attachments"][1],
+            ]
+        }
+        assert (await provider.get(provider_url + "/versions")).json() == [historical]
 
         for action, payload in (
             ("review", {"version": 1, "readyAttachmentIds": [clip]}),
@@ -276,6 +295,19 @@ async def test_media_membership_frozen_and_scoped_to_current_review(api, postgre
             assert (
                 await triager.post(f"{case_url}/{action}", headers=triage_headers, json=payload)
             ).status_code == 200
+        assert (await triager.get(case_url)).json()["attachments"][1][
+            "dispositionReason"
+        ] == "Unavailable"
+        page = (await triager.get("/api/triage?limit=100")).json()
+        assert (
+            next(item for item in page if item["id"] == report["id"])["attachments"][1][
+                "dispositionReason"
+            ]
+            == "Unavailable"
+        )
+        assert (await provider.get(provider_url)).json()["attachments"][1][
+            "dispositionReason"
+        ] is None
         changed = await provider.post(
             provider_url + "/amend", headers=provider_headers, json=amendment(1, [new_image, image])
         )
@@ -302,4 +334,72 @@ async def test_media_membership_frozen_and_scoped_to_current_review(api, postgre
             )
         ).status_code == 409
         versions = (await triager.get(case_url + "/versions")).json()
-        assert versions == [report, changed.json()]
+        assert versions == [historical, changed.json()]
+        assert clip not in [item["id"] for item in versions[1]["attachments"]]
+        assert (await triager.get(playback_url)).json() == {"url": "https://storage.test/signed"}
+        retry = await provider.post("/api/reports", headers=provider_headers, json=initial_payload)
+        assert retry.json() == historical
+    with engine("MIGRATION_DATABASE_URL").begin() as db:
+        assert db.execute(select(audit.c.action).where(audit.c.target == clip)).scalars().all() == [
+            "playback-signed"
+        ]
+
+
+@pytest.mark.anyio
+async def test_report_pages_are_bounded_scoped_and_audited_once(api, postgres):
+    async with api() as provider, api() as triager, api() as peer, api() as outside:
+        provider_headers = await sign_in(provider, "provider")
+        peer_headers = await sign_in(peer, "provider2")
+        triage_headers = await sign_in(triager, "triager")
+        await sign_in(outside, "triager2")
+        first = await provider.post("/api/reports", headers=provider_headers, json=submission())
+        second = await provider.post("/api/reports", headers=provider_headers, json=submission())
+        other = await peer.post("/api/reports", headers=peer_headers, json=submission())
+        assert [response.status_code for response in (first, second, other)] == [200, 200, 200]
+        flag = await triager.post(
+            f"/api/triage/{first.json()['id']}/flag",
+            headers=triage_headers,
+            json={"reason": "Prioritize this older open report"},
+        )
+        assert flag.status_code == 200
+        with engine("MIGRATION_DATABASE_URL").begin() as db:
+            last_id = db.scalar(select(func.max(audit.c.id)))
+
+        assert (await provider.get("/api/reports?limit=2")).json() == [second.json(), first.json()]
+        assert (await provider.get("/api/reports?offset=1&limit=1")).json() == [first.json()]
+        triage_page = (await triager.get("/api/triage?limit=1")).json()
+        assert [report["id"] for report in triage_page] == [first.json()["id"]]
+        assert (await outside.get("/api/triage")).json() == []
+        for client, path in ((provider, "/api/reports"), (triager, "/api/triage")):
+            for query in ("offset=-1", "offset=9223372036854775808", "limit=0", "limit=101"):
+                assert (await client.get(f"{path}?{query}")).status_code == 422
+        assert (await provider.get(f"/api/reports/{first.json()['id']}")).status_code == 200
+
+    with engine("MIGRATION_DATABASE_URL").begin() as db:
+        entries = db.execute(
+            select(
+                audit.c.actor, audit.c.office_id, audit.c.action, audit.c.target, audit.c.outcome
+            )
+            .where(audit.c.id > last_id)
+            .order_by(audit.c.id)
+        ).all()
+        assert entries == [
+            ("provider", "demo-office", "report-list-read", "own-reports", "count=2"),
+            ("provider", "demo-office", "report-list-read", "own-reports", "count=1"),
+            ("triager", "demo-office", "report-list-read", "office-reports", "count=1"),
+            ("triager2", "other-office", "report-list-read", "office-reports", "count=0"),
+            ("provider", "demo-office", "report-read", first.json()["id"], "ok"),
+        ]
+
+
+@pytest.mark.anyio
+async def test_completion_still_requires_an_empty_object(api, postgres):
+    clip = seed_attachment("clip.MOV", status="processing")
+    async with api() as provider:
+        headers = (await sign_in(provider, "provider")) | {"Content-Type": "application/json"}
+        url = f"/api/uploads/{clip}/complete"
+        for invalid in (b"", b"null", b"[]", b"1", b'{"unexpected": true}', b"{"):
+            assert (await provider.post(url, headers=headers, content=invalid)).status_code == 422
+        response = await provider.post(url, headers=headers, json={})
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "pending"

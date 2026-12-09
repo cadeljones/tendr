@@ -1,9 +1,19 @@
 # Synthetic-data rehearsal only. See docs/staging.md.
 services:
+  api:
+    environment:
+      TENDR_LOGIN_PROXY: tendr-stage-login-gateway
+
   api-replica:
     extends:
       file: compose.yaml
       service: api
+    environment:
+      TENDR_LOGIN_PROXY: tendr-stage-login-gateway
+    networks:
+      default:
+      auth-ingress:
+        aliases: !override [tendr-ingress-api-replica]
 
   staging-gateway:
     build:
@@ -18,6 +28,11 @@ services:
       - 127.0.0.1:${TENDR_STORAGE_PORT}:${TENDR_STORAGE_PORT}
     volumes:
       - ./infra/Caddyfile.staging:/etc/caddy/Caddyfile:ro
+      - tailscale-ingress:/run/tendr-tailnet
+    networks:
+      default:
+      auth-ingress:
+        aliases: [tendr-stage-login-gateway]
     depends_on:
       api: {condition: service_healthy}
       api-replica: {condition: service_healthy}
@@ -35,3 +50,6 @@ services:
     network_mode: service:staging-gateway
     depends_on: !override
       staging-gateway: {condition: service_healthy}
+
+volumes:
+  tailscale-ingress:
