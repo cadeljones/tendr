@@ -5,6 +5,7 @@ from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Identity,
     Index,
     Integer,
@@ -61,14 +62,6 @@ patients = Table(
     Column("id", Text, primary_key=True),
     Column("name", Text, nullable=False),
 )
-assignments = Table(
-    "assignments",
-    metadata,
-    Column("provider_id", ForeignKey("users.id"), primary_key=True),
-    Column("patient_id", ForeignKey("patients.id"), primary_key=True),
-    Column("office_id", ForeignKey("offices.id"), nullable=False),
-    Column("active", Boolean, nullable=False, server_default=text("true")),
-)
 reports = Table(
     "reports",
     metadata,
@@ -96,6 +89,7 @@ cases = Table(
     Column("last_outreach", Text),
     Column("follow_up_outcome", Text),
     Column("dispositions", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    Column("assignee_id", Text),
 )
 uploads = Table(
     "uploads",
@@ -121,6 +115,59 @@ report_media = Table(
     Column("report_id", ForeignKey("reports.id"), primary_key=True),
     Column("attachment_id", ForeignKey("uploads.id"), nullable=False, unique=True),
     Column("position", Integer, primary_key=True),
+    UniqueConstraint("report_id", "attachment_id", name="report_media_report_attachment_key"),
+)
+report_versions = Table(
+    "report_versions",
+    metadata,
+    Column("report_id", ForeignKey("reports.id"), primary_key=True),
+    Column("version", Integer, primary_key=True),
+    Column("idempotency_key", Text),
+    Column("request_hash", Text),
+    Column("observations", Text, nullable=False),
+    Column("vitals", JSONB, nullable=False),
+    Column("published_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    UniqueConstraint("report_id", "idempotency_key", name="report_versions_report_key"),
+)
+report_version_media = Table(
+    "report_version_media",
+    metadata,
+    Column("report_id", Text, primary_key=True),
+    Column("version", Integer, primary_key=True),
+    Column("position", Integer, primary_key=True),
+    Column("attachment_id", Text, nullable=False),
+    ForeignKeyConstraint(
+        ["report_id", "version"], ["report_versions.report_id", "report_versions.version"]
+    ),
+    ForeignKeyConstraint(
+        ["report_id", "attachment_id"], ["report_media.report_id", "report_media.attachment_id"]
+    ),
+    UniqueConstraint(
+        "report_id", "version", "attachment_id", name="report_version_media_attachment_key"
+    ),
+)
+case_history = Table(
+    "case_history",
+    metadata,
+    Column("id", BigInteger, Identity(), primary_key=True),
+    Column("report_id", Text, nullable=False),
+    Column("version", Integer, nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("actor", Text, nullable=False),
+    Column("actor_name", Text, nullable=False),
+    Column(
+        "occurred_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.clock_timestamp(),
+    ),
+    Column("outcome", Text),
+    Column("ready_attachment_ids", JSONB),
+    Column("attachment_id", Text),
+    ForeignKeyConstraint(
+        ["report_id", "version"], ["report_versions.report_id", "report_versions.version"]
+    ),
+    Index("case_history_report_id", "report_id", "id"),
 )
 audit = Table(
     "audit",

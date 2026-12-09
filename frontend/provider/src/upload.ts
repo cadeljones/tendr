@@ -1,16 +1,62 @@
 import { api, ApiError } from "@tendr/shared/api";
 import type { Upload } from "@tendr/shared/api";
 
-export function videoProblem(file: File) {
-  if (!file.size) return "Choose a video that is not empty.";
+const mediaTypes = {
+  mp4: "video/mp4",
+  mov: "video/quicktime",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  heic: "image/heic",
+  heif: "image/heif",
+} as const;
+
+type ContentType = (typeof mediaTypes)[keyof typeof mediaTypes];
+
+const mediaFamilies = [
+  [
+    "video/mp4",
+    "video/quicktime",
+    "video/x-quicktime",
+    "video/x-m4v",
+    "application/mp4",
+  ],
+  ["image/jpeg", "image/jpg", "image/pjpeg"],
+  ["image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence"],
+];
+
+export const mediaAccept = [
+  ...new Set(Object.values(mediaTypes)),
+  ...Object.keys(mediaTypes).map((extension) => `.${extension}`),
+].join(",");
+
+export function describeFile(file: File) {
+  const filename = file.name.trim();
+  const extension = filename.match(/^.+\.([^.]+)$/)?.[1]?.toLowerCase();
+  const contentType =
+    extension && Object.hasOwn(mediaTypes, extension)
+      ? mediaTypes[extension as keyof typeof mediaTypes]
+      : undefined;
+  if (!file.size)
+    return { problem: "This file is empty. Choose another video or photo." };
   if (file.size > 64 * 1024 * 1024)
-    return "Choose a video no larger than 64 MiB.";
-  if (file.type !== "video/mp4" && (file.type || !/\.mp4$/i.test(file.name)))
-    return "Choose an MP4 video.";
+    return { problem: "Choose a file no larger than 64 MiB." };
+  if (filename.length > 255)
+    return { problem: "Choose a file with a shorter name." };
+  if (
+    !contentType ||
+    (file.type &&
+      file.type !== "application/octet-stream" &&
+      !mediaFamilies.some(
+        (types) => types.includes(contentType) && types.includes(file.type),
+      ))
+  )
+    return { problem: "Choose a JPEG, HEIC, HEIF, MOV, or MP4 file." };
+  return { contentType };
 }
 
-export async function transferVideo({
+export async function transferFile({
   file,
+  contentType,
   patientId,
   csrf,
   existingUpload,
@@ -19,6 +65,7 @@ export async function transferVideo({
   signal,
 }: {
   file: File;
+  contentType: ContentType;
   patientId: string;
   csrf: string;
   existingUpload?: Upload;
@@ -33,7 +80,7 @@ export async function transferVideo({
       {
         patientId,
         filename: file.name,
-        contentType: "video/mp4",
+        contentType,
         size: file.size,
       },
       csrf,
@@ -42,9 +89,13 @@ export async function transferVideo({
   onDeclared(upload);
 
   const status = existingUpload ? await api.uploadStatus(upload.id) : null;
+  signal.throwIfAborted();
   const partSize = status?.partSize ?? upload.partSize;
   if (!Number.isSafeInteger(partSize) || partSize <= 0)
-    throw new ApiError(0, "The server returned an invalid upload part size.");
+    throw new ApiError(
+      0,
+      "The upload couldn’t start. Try again or pick another file.",
+    );
 
   const total = Math.ceil(file.size / partSize);
   const done = new Set(
@@ -56,6 +107,7 @@ export async function transferVideo({
     if (done.has(partNumber)) continue;
     signal.throwIfAborted();
     const { url } = await api.signPart(upload.id, partNumber, csrf);
+    signal.throwIfAborted();
     const start = (partNumber - 1) * partSize;
     const response = await fetch(url, {
       method: "PUT",
@@ -66,7 +118,7 @@ export async function transferVideo({
     if (!response.ok)
       throw new ApiError(
         0,
-        "Video transfer paused. Retry to resume from accepted parts.",
+        "The upload paused. Retry to continue where it left off.",
       );
     done.add(partNumber);
     onProgress({ accepted: done.size, total });

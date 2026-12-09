@@ -29,21 +29,22 @@ case "${1:-}" in
     ./scripts/openapi check
     ;;
   test)
-    docker compose build api provider
-    docker compose up -d --wait --wait-timeout 120 postgres redis storage
+    docker compose build api provider codec
+    docker compose up -d --wait --wait-timeout 120 postgres redis storage codec
     docker compose run --rm -T migrate
     docker compose run --rm --no-deps -T migrate uv run --no-sync alembic check
     docker compose run --rm --no-deps -T \
+      -v "${COMPOSE_PROJECT_NAME}_codec-socket:/run/tendr-codec:ro" \
       -e MIGRATION_DATABASE_URL=postgresql+psycopg://tendr_migrate:tendr-local-migrate@postgres/tendr \
       -e WORKER_DATABASE_URL=postgresql+psycopg://tendr_worker:tendr-local-worker@postgres/tendr \
       -e RELAY_DATABASE_URL=postgresql+psycopg://tendr_relay:tendr-local-relay@postgres/tendr \
       -e APP_ENV=test -e DEMO_MODE=true api uv run --no-sync pytest -q
     docker run --rm tendr-web:local npm test
     ;;
-  smoke|recovery)
+  smoke|recovery|m2)
     docker compose --profile test build api provider e2e
     docker compose up -d --wait --wait-timeout 150 gateway worker relay
     docker compose --profile test run --rm -T e2e npm exec --offline -- playwright test --grep "@$1"
     ;;
-  *) echo 'Usage: scripts/verify {check|test|smoke|recovery}' >&2; exit 2 ;;
+  *) echo 'Usage: scripts/verify {check|test|smoke|recovery|m2}' >&2; exit 2 ;;
 esac

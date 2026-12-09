@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import HTTPException
-from sqlalchemy import insert, select, update
+from sqlalchemy import insert, select, text, update
 from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -20,30 +20,35 @@ from tendr.contracts import (
     UploadRequest,
 )
 from tendr.db import lock
-from tendr.reports import assignment, attachment
+from tendr.media_formats import extension, media_format
+from tendr.reports import attachment, office_patient
 from tendr.schema import outbox, report_media, reports, uploads
 from tendr.security import Actor, audit_action
 
 UPLOAD_TTL = timedelta(hours=1)
+MAX_IN_FLIGHT = 20
 
 
 def create_upload(db: Connection, actor: Actor, data: UploadRequest) -> Upload:
-    assigned = assignment(db, actor, data.patientId)
-    if not data.filename.lower().endswith(".mp4") or any(
-        character in "/\\" or ord(character) < 32 for character in data.filename
-    ):
-        raise HTTPException(422, "An MP4 filename is required")
+    patient = office_patient(db, actor, data.patientId)
+    file_format = media_format(data.filename)
+    mime = data.contentType.partition(";")[0].strip().lower()
+    if file_format is None or mime not in file_format.upload_types | {"", storage.ORIGINAL_TYPE}:
+        raise HTTPException(422, "Upload filename or media type is not supported")
+    lock(db, f"media-quota:{actor.id}")
+    if db.execute(text("SELECT public.active_media_uploads()")).scalar_one() >= MAX_IN_FLIGHT:
+        raise HTTPException(429, "Too many uploads in progress")
     upload_id = str(uuid4())
     expires = datetime.now(UTC) + UPLOAD_TTL
-    location = storage.path(assigned.office_id, actor.id, upload_id)
+    location = storage.path(patient.office_id, actor.id, upload_id)
     lock(db, f"upload:{upload_id}")
-    storage_id = storage.create(location)
+    storage_id = storage.create(location, extension(data.filename))
     try:
         db.execute(
             insert(uploads).values(
                 id=upload_id,
                 provider_id=actor.id,
-                office_id=assigned.office_id,
+                office_id=patient.office_id,
                 patient_id=data.patientId,
                 filename=data.filename,
                 size=data.size,
@@ -53,7 +58,7 @@ def create_upload(db: Connection, actor: Actor, data: UploadRequest) -> Upload:
                 next_attempt_at=expires,
             )
         )
-        audit_action(db, actor.id, assigned.office_id, upload_id, "upload-created")
+        audit_action(db, actor.id, patient.office_id, upload_id, "upload-created")
     except SQLAlchemyError:
         with suppress(BotoCoreError, ClientError):
             storage.abort(location, storage_id)
@@ -75,7 +80,7 @@ def own_upload(db: Connection, actor: Actor, upload_id: str) -> RowMapping:
     )
     if row is None:
         raise HTTPException(404, "Upload not found")
-    assignment(db, actor, row.patient_id)
+    office_patient(db, actor, row.patient_id)
     return row
 
 
@@ -86,6 +91,10 @@ def writable(row: RowMapping) -> None:
 
 def part_count(size: int) -> int:
     return (size + storage.PART_SIZE - 1) // storage.PART_SIZE
+
+
+def part_size(size: int, number: int) -> int:
+    return min(storage.PART_SIZE, size - (number - 1) * storage.PART_SIZE)
 
 
 def accepted_parts(row: RowMapping) -> list[storage.StoragePart]:
@@ -102,8 +111,7 @@ def accepted_parts(row: RowMapping) -> list[storage.StoragePart]:
             for part in parts
             if (
                 1 <= part["PartNumber"] <= part_count(row.size)
-                and part["Size"]
-                == min(storage.PART_SIZE, row.size - (part["PartNumber"] - 1) * storage.PART_SIZE)
+                and part["Size"] == part_size(row.size, part["PartNumber"])
                 and part["ETag"]
             )
         ),
@@ -140,7 +148,10 @@ def sign(db: Connection, actor: Actor, upload_id: str, part_number: int) -> Sign
     audit_action(db, actor.id, row.office_id, row.id, "upload-part-signed")
     return SignedUrl(
         url=storage.sign_part(
-            storage.path(row.office_id, row.provider_id, row.id), row.storage_upload_id, part_number
+            storage.path(row.office_id, row.provider_id, row.id),
+            row.storage_upload_id,
+            part_number,
+            part_size(row.size, part_number),
         )
     )
 
@@ -165,7 +176,7 @@ def complete_upload(db: Connection, actor: Actor, upload_id: str) -> Attachment:
     )
     db.execute(insert(outbox).inline().values(job_id=row.id))
     audit_action(db, actor.id, row.office_id, row.id, "upload-completion-requested")
-    return Attachment(id=row.id, filename=row.filename, status="pending")
+    return attachment(row)
 
 
 def playback(db: Connection, actor: Actor, attachment_id: str) -> SignedUrl:
@@ -188,7 +199,23 @@ def playback(db: Connection, actor: Actor, attachment_id: str) -> SignedUrl:
         raise HTTPException(404, "Attachment not found")
     if row.status != "ready":
         raise HTTPException(409, "Attachment is not ready")
+    file_format = media_format(row.filename)
+    if file_format is None:
+        raise HTTPException(409, "Playback is unavailable")
+    suffix = extension(row.filename)
+    original = storage.path(row.office_id, row.provider_id, row.id)
+    location = storage.derivative(original, file_format.output_extension)
+    info = storage.head(location)
+    if info is None and suffix == ".mp4":
+        legacy = storage.head(original)
+        if (
+            legacy is not None
+            and storage.original_extension(legacy) is None
+            and legacy.get("ContentType") == storage.LEGACY_TYPE
+            and legacy["ContentLength"] == row.size
+        ):
+            location, info = original, legacy
+    if info is None or info.get("ContentType") != file_format.output_type:
+        raise HTTPException(409, "Playback is unavailable")
     audit_action(db, actor.id, row.office_id, row.id, "playback-signed")
-    return SignedUrl(
-        url=storage.sign_playback(storage.path(row.office_id, row.provider_id, row.id))
-    )
+    return SignedUrl(url=storage.sign_playback(location))

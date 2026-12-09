@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+
+destination="$1"
+mkdir -p "$destination"
+ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=96x144 -frames:v 1 \
+  -threads 1 "$destination/source.png"
+heif-enc -q 70 -o "$destination/portrait.heic" "$destination/source.png" >/dev/null 2>&1
+rm -- "$destination/source.png"
+ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=96x144:rate=12 -t 1 \
+  -c:v libx265 -pix_fmt yuv420p -x265-params pools=none:log-level=error -tag:v hvc1 \
+  "$destination/portrait.mov"

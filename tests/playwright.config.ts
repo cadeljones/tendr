@@ -7,7 +7,10 @@ export default defineConfig({
   use: {
     baseURL: process.env.BASE_URL ?? "http://localhost:8080",
     channel: "chromium",
-    launchOptions: { ignoreDefaultArgs: ["--disable-dev-shm-usage"] },
+    launchOptions: {
+      args: ["--disable-gpu"],
+      ignoreDefaultArgs: ["--disable-dev-shm-usage"],
+    },
     trace: "retain-on-failure",
   },
 });

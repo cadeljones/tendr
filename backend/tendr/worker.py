@@ -1,23 +1,25 @@
-"""Validate media without transcoding. Docs: docs/decisions/0002-workflow-and-delivery.md."""
+"""Validate media and publish playback derivatives. Docs: docs/domains/visit.md."""
 
-import json
 import logging
-import subprocess
-from contextlib import closing
+from collections.abc import Generator
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
-from tempfile import NamedTemporaryFile
+from os import environ
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from typing import Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
 from redis.exceptions import RedisError
-from sqlalchemy import insert, select, update
-from sqlalchemy.engine import RowMapping
+from sqlalchemy import insert, select, text, update
+from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import SQLAlchemyError
 
-from tendr import storage
+from tendr import codec, storage
 from tendr.broker import JOBS, broker
 from tendr.db import engine, lock
+from tendr.media_formats import FORMATS, MAX_BYTES, convert_media, verify_mp4
 from tendr.schema import outbox, uploads
 from tendr.security import audit_action
 
@@ -39,88 +41,16 @@ WORK_COLUMNS = tuple(
 LEASE = timedelta(minutes=5)
 MAX_ATTEMPTS = 5
 Result = Literal["ready", "failed", "abandoned", "retry"]
+DEPENDENCY_ERRORS = (SQLAlchemyError, RedisError, BotoCoreError, ClientError)
 
 
-def verify_mp4(filename: str) -> bool:
-    with open(filename, "rb") as media:
-        if media.read(12)[4:8] != b"ftyp":
-            return False
-    try:
-        probe = subprocess.run(
-            [
-                "ffprobe",
-                "-v",
-                "error",
-                "-protocol_whitelist",
-                "file",
-                "-f",
-                "mov",
-                "-show_entries",
-                "format=duration:stream=codec_type,codec_name,pix_fmt,width,height",
-                "-of",
-                "json",
-                filename,
-            ],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
-        metadata = json.loads(probe.stdout)
-        streams = metadata["streams"]
-        video = [item for item in streams if item["codec_type"] == "video"]
-        audio = [item for item in streams if item["codec_type"] == "audio"]
-        if (
-            len(video) != 1
-            or len(audio) > 1
-            or len(streams) != len(video) + len(audio)
-            or any(item["codec_name"] != "aac" for item in audio)
-            or not (0 < float(metadata["format"]["duration"]) <= 120)
-        ):
-            return False
-        track = video[0]
-        if (
-            track["codec_name"] != "h264"
-            or track["pix_fmt"] != "yuv420p"
-            or not (0 < track["width"] <= 1920 and 0 < track["height"] <= 1920)
-        ):
-            return False
-        subprocess.run(
-            [
-                "ffmpeg",
-                "-nostdin",
-                "-v",
-                "error",
-                "-xerror",
-                "-protocol_whitelist",
-                "file",
-                "-threads",
-                "2",
-                "-f",
-                "mov",
-                "-i",
-                filename,
-                "-map",
-                "0:v:0",
-                "-map",
-                "0:a?",
-                "-f",
-                "null",
-                "-",
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=True,
-            timeout=45,
-        )
-    except (
-        subprocess.CalledProcessError,
-        subprocess.TimeoutExpired,
-        ValueError,
-        KeyError,
-        TypeError,
-    ):
-        return False
-    return True
+def exhausted(row: RowMapping) -> Result:
+    return "failed" if row.status == "processing" else "abandoned"
+
+
+def record_terminal(db: Connection, row: RowMapping, result: Result) -> None:
+    audit_action(db, "media-worker", row.office_id, row.id, f"media-{result}")
+    db.execute(insert(outbox).inline().values(office_id=row.office_id, provider_id=row.provider_id))
 
 
 def claim(upload_id: str) -> RowMapping | None:
@@ -138,6 +68,15 @@ def claim(upload_id: str) -> RowMapping | None:
             or row.next_attempt_at > now
         ):
             return None
+        if row.attempts >= MAX_ATTEMPTS:
+            result = exhausted(row)
+            db.execute(
+                update(uploads)
+                .where(uploads.c.id == upload_id)
+                .values(status=result, next_attempt_at=now)
+            )
+            record_terminal(db, row, result)
+            return None
         db.execute(
             update(uploads)
             .where(uploads.c.id == upload_id)
@@ -149,38 +88,92 @@ def claim(upload_id: str) -> RowMapping | None:
         return row
 
 
-def process(row: RowMapping) -> Result:
+@contextmanager
+def current_attempt(row: RowMapping) -> Generator[bool]:
+    with engine("WORKER_DATABASE_URL").begin() as db:
+        lock(db, f"upload:{row.id}")
+        active = db.execute(
+            select(uploads.c.id).where(
+                uploads.c.id == row.id,
+                uploads.c.status == row.status,
+                uploads.c.attempts == row.attempts + 1,
+            )
+        ).scalar_one_or_none()
+        yield active is not None
+
+
+def process(row: RowMapping, *, sandbox: bool = False) -> Result:
     location = storage.path(row.office_id, row.provider_id, row.id)
     if row.status == "uploading":
-        storage.abort(location, row.storage_upload_id)
+        if not row.storage_upload_id:
+            return "abandoned"
+        with current_attempt(row) as current:
+            if not current:
+                return "retry"
+            storage.abort(location, row.storage_upload_id)
         return "abandoned"
+    if not 0 < row.size <= MAX_BYTES:
+        return "failed"
     info = storage.head(location)
     if info is None:
-        storage.complete(location, row.storage_upload_id, row.completed_parts)
+        manifest = row.completed_parts
+        if not row.storage_upload_id or not isinstance(manifest, list) or not manifest:
+            return "failed"
+        with current_attempt(row) as current:
+            if not current:
+                return "retry"
+            storage.complete(location, row.storage_upload_id, manifest)
         info = storage.head(location)
         if info is None:
             return "retry"
-    if info["ContentLength"] != row.size or info["ContentType"] != "video/mp4":
+    declared_suffix = storage.original_extension(info)
+    legacy = declared_suffix is None and info.get("ContentType") == storage.LEGACY_TYPE
+    suffix = ".mp4" if legacy else declared_suffix or ""
+    file_format = FORMATS.get(suffix)
+    if info["ContentLength"] != row.size or file_format is None:
         return "failed"
-    stored = storage.client().get_object(**location)
-    with closing(stored["Body"]) as body, NamedTemporaryFile(suffix=".mp4") as media:
-        remaining = row.size
-        started = monotonic()
-        for chunk in body.iter_chunks(256 * 1024):
-            if monotonic() - started > 60:
+    with TemporaryDirectory() as directory:
+        source = Path(directory) / f"original{suffix}"
+        output = Path(directory) / f"playback{file_format.output_extension}"
+        stored = storage.client().get_object(**location)
+        with closing(stored["Body"]) as body, source.open("wb") as media:
+            remaining = row.size
+            started = monotonic()
+            for chunk in body.iter_chunks(256 * 1024):
+                if monotonic() - started > 60:
+                    return "retry"
+                remaining -= len(chunk)
+                if remaining < 0:
+                    return "failed"
+                media.write(chunk)
+        if remaining != 0:
+            return "failed"
+        if sandbox:
+            valid = codec.request(source, output, legacy=legacy)
+        elif legacy:
+            valid = verify_mp4(str(source))
+        else:
+            valid = convert_media(source, output, file_format)
+        if not valid:
+            return "failed"
+        if legacy:
+            return "ready"
+        with current_attempt(row) as current, output.open("rb") as body:
+            if not current:
                 return "retry"
-            remaining -= len(chunk)
-            if remaining < 0:
-                return "failed"
-            media.write(chunk)
-        media.flush()
-        return "ready" if remaining == 0 and verify_mp4(media.name) else "failed"
+            storage.client().put_object(
+                **storage.derivative(location, file_format.output_extension),
+                Body=body,
+                ContentType=file_format.output_type,
+                ContentLength=output.stat().st_size,
+            )
+        return "ready"
 
 
 def finish(row: RowMapping, result: Result) -> None:
     attempt = row.attempts + 1
-    if result == "retry" and row.status == "processing" and attempt >= MAX_ATTEMPTS:
-        result = "failed"
+    if result == "retry" and attempt >= MAX_ATTEMPTS:
+        result = exhausted(row)
     with engine("WORKER_DATABASE_URL").begin() as db:
         lock(db, f"upload:{row.id}")
         updated = db.execute(
@@ -193,30 +186,27 @@ def finish(row: RowMapping, result: Result) -> None:
             .values(
                 status=row.status if result == "retry" else result,
                 next_attempt_at=datetime.now(UTC)
-                + timedelta(seconds=min(2 ** min(attempt, 8), 300)),
+                + timedelta(seconds=2**attempt if result == "retry" else 0),
             )
         )
         if updated.rowcount != 1 or result == "retry":
             return
-        audit_action(db, "media-worker", row.office_id, row.id, f"media-{result}")
-        db.execute(
-            insert(outbox).inline().values(office_id=row.office_id, provider_id=row.provider_id)
-        )
+        record_terminal(db, row, result)
 
 
-def work(upload_id: str) -> None:
+def work(upload_id: str, *, sandbox: bool = False) -> None:
     row = claim(upload_id)
     if row is None:
         return
     try:
-        result = process(row)
+        result = process(row, sandbox=sandbox)
     except (BotoCoreError, ClientError, OSError) as error:
         logger.warning("Media operation retrying: %s", type(error).__name__)
         result = "retry"
     finish(row, result)
 
 
-def reconcile() -> None:
+def reconcile(*, sandbox: bool = False) -> None:
     with engine("WORKER_DATABASE_URL").begin() as db:
         due = (
             db.execute(
@@ -232,13 +222,11 @@ def reconcile() -> None:
             .all()
         )
     for upload_id in due:
-        work(upload_id)
+        work(upload_id, sandbox=sandbox)
 
 
 def sweep_orphans() -> None:
     """Abort old multipart sessions left between storage creation and DB commit."""
-    from os import environ
-
     bucket = environ["S3_BUCKET"]
     expiry = datetime.now(UTC) - timedelta(hours=2)
     pages = (
@@ -267,22 +255,71 @@ def sweep_orphans() -> None:
                 storage.abort({"Bucket": bucket, "Key": key}, entry["UploadId"])
 
 
+def sweep_completed() -> None:
+    """Retire unattached rows before deleting objects so reports cannot attach partial media."""
+    database = engine("WORKER_DATABASE_URL")
+    with database.connect() as db:
+        eligible = (
+            db.execute(text("SELECT id FROM public.expired_unattached_media()")).scalars().all()
+        )
+    for upload_id in eligible:
+        with database.begin() as db:
+            db.execute(text("SELECT public.retire_unattached_media(:id)"), {"id": upload_id})
+
+    for _ in range(20):
+        with database.begin() as db:
+            next_delete = text("""
+                SELECT id, office_id, provider_id FROM media_maintenance.pending_deletes
+                WHERE retry_at <= now() ORDER BY retry_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
+            """)
+            pending = db.execute(next_delete).mappings().one_or_none()
+            if pending is None:
+                return
+            original = storage.path(pending.office_id, pending.provider_id, pending.id)
+            try:
+                storage.client().delete_object(**original)
+                for suffix in (".jpg", ".mp4"):
+                    storage.client().delete_object(**storage.derivative(original, suffix))
+            except (BotoCoreError, ClientError) as error:
+                logger.warning("Media deletion retrying: %s", type(error).__name__)
+                retry_delete = text("""
+                    UPDATE media_maintenance.pending_deletes
+                    SET retry_at = now() + interval '5 minutes' WHERE id = :id
+                """)
+                db.execute(retry_delete, {"id": pending.id})
+            else:
+                db.execute(
+                    text("DELETE FROM media_maintenance.pending_deletes WHERE id = :id"),
+                    {"id": pending.id},
+                )
+
+
+def poll_jobs() -> None:
+    job = broker().brpop([JOBS], timeout=1)
+    if job:
+        upload_id = job[1]
+        work(upload_id.decode() if isinstance(upload_id, bytes) else upload_id, sandbox=True)
+
+
+def reconcile_deployed() -> None:
+    reconcile(sandbox=True)
+
+
 def main() -> None:
-    next_reconcile, next_sweep = 0.0, 0.0
+    intervals = {reconcile_deployed: 2, sweep_completed: 300, sweep_orphans: 300}
+    deadlines = dict.fromkeys(intervals, 0.0)
     while True:
+        for task, interval in intervals.items():
+            if monotonic() >= deadlines[task]:
+                try:
+                    task()
+                except DEPENDENCY_ERRORS as error:
+                    logger.warning("Media %s recovering: %s", task.__name__, type(error).__name__)
+                deadlines[task] = monotonic() + interval
         try:
-            if monotonic() >= next_reconcile:
-                reconcile()
-                next_reconcile = monotonic() + 2
-            if monotonic() >= next_sweep:
-                next_sweep = monotonic() + 300
-                sweep_orphans()
-            job = broker().brpop([JOBS], timeout=1)
-            if job:
-                upload_id = job[1]
-                work(upload_id.decode() if isinstance(upload_id, bytes) else upload_id)
-        except (SQLAlchemyError, RedisError, BotoCoreError, ClientError) as error:
-            logger.warning("Media worker recovering: %s", type(error).__name__)
+            poll_jobs()
+        except DEPENDENCY_ERRORS as error:
+            logger.warning("Media jobs recovering: %s", type(error).__name__)
             sleep(1)
 
 

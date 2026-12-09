@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+project=${TENDR_STAGE_PROJECT:-tendr-stage}
+if [[ ! $project =~ ^tendr-stage(-[a-z0-9]+)*$ ]]; then
+  echo 'Use tendr-stage or a distinct tendr-stage-* project name.' >&2
+  exit 2
+fi
+export TENDR_HTTP_PORT=${TENDR_HTTP_PORT:-18880}
+export TENDR_STORAGE_PORT=${TENDR_STORAGE_PORT:-18883}
+export TENDR_S3_PUBLIC_ENDPOINT=${TENDR_S3_PUBLIC_ENDPOINT:-http://localhost:$TENDR_STORAGE_PORT}
+export TENDR_BROWSER_ORIGINS=${TENDR_BROWSER_ORIGINS:-http://localhost:$TENDR_HTTP_PORT}
+export TENDR_SESSION_COOKIE=${TENDR_SESSION_COOKIE:-tendr_stage_session}
+if [[ $TENDR_BROWSER_ORIGINS == https://* ]]; then
+  export TENDR_PUBLIC_HTTPS=true
+fi
+compose=(docker compose -p "$project" -f compose.yaml -f compose.staging.yaml --profile test)
+
+checksums() {
+  if command -v sha256sum >/dev/null; then
+    sha256sum "$@"
+  else
+    shasum -a 256 "$@"
+  fi | awk '{print $1}'
+}
+
+case "${1:-}" in
+  up)
+    "${compose[@]}" up --build --wait --wait-timeout 150 staging-gateway worker relay
+    printf 'Staging origin: http://localhost:%s\n' "$TENDR_HTTP_PORT"
+    ;;
+  smoke)
+    "${compose[@]}" build e2e
+    "${compose[@]}" run --rm --no-deps -T e2e npm exec --offline -- playwright test --grep '@smoke|@recovery|@m2'
+    ;;
+  down)
+    "${compose[@]}" down
+    ;;
+  status)
+    "${compose[@]}" ps -a
+    ;;
+  backup)
+    snapshot=${2:?usage: scripts/staging backup NEW_SNAPSHOT_DIRECTORY}
+    mkdir -m 700 -- "$snapshot"
+    # No writes may cross the database/object snapshot boundary. Leave writers stopped.
+    "${compose[@]}" stop staging-gateway api api-replica worker relay storage
+    "${compose[@]}" exec -T postgres pg_dump -U tendr_local_admin -Fc tendr > "$snapshot/postgres.dump"
+    "${compose[@]}" run --rm --no-deps -T --user 0 --entrypoint tar storage \
+      -C /data -czf - . > "$snapshot/objects.tar.gz"
+    checksums "$snapshot/postgres.dump" "$snapshot/objects.tar.gz" > "$snapshot/checksums"
+    ;;
+  restore)
+    snapshot=${2:?usage: scripts/staging restore SNAPSHOT_DIRECTORY}
+    if [[ -n $(docker ps -aq --filter "label=com.docker.compose.project=$project") ||
+          -n $(docker volume ls -q --filter "label=com.docker.compose.project=$project") ]]; then
+      echo 'Restore requires a fresh TENDR_STAGE_PROJECT; existing projects are not overwritten.' >&2
+      exit 2
+    fi
+    diff -u "$snapshot/checksums" <(checksums "$snapshot/postgres.dump" "$snapshot/objects.tar.gz")
+    "${compose[@]}" up -d --wait --wait-timeout 120 postgres redis
+    {
+      printf 'BEGIN;\n'
+      "${compose[@]}" exec -T postgres pg_restore --file=- < "$snapshot/postgres.dump" && cat <<'SQL'
+DELETE FROM public.sessions;
+DELETE FROM public.login_limits;
+UPDATE public.users SET password_hash = NULL, temporary_until = NULL, active = active AND demo;
+COMMIT;
+SQL
+    } | "${compose[@]}" exec -T postgres psql -Xq -v ON_ERROR_STOP=1 -U tendr_local_admin -d tendr
+    "${compose[@]}" run --rm --no-deps -T --user 0 --entrypoint tar storage \
+      -C /data -xzf - < "$snapshot/objects.tar.gz"
+    "${compose[@]}" run --build --rm --no-deps -T \
+      -e MIGRATION_DATABASE_URL=postgresql+psycopg://tendr_migrate:tendr-local-migrate@postgres/tendr \
+      api uv run --no-sync python - <<'PY'
+from sqlalchemy import update
+from tendr.db import engine
+from tendr.schema import users
+from tendr.security import PASSWORDS
+
+with engine("MIGRATION_DATABASE_URL").begin() as db:
+    for username, role, office in (
+        ("provider", "provider", "demo-office"),
+        ("provider2", "provider", "demo-office"),
+        ("triager", "triager", "demo-office"),
+        ("triager2", "triager", "other-office"),
+    ):
+        db.execute(update(users).where(
+            users.c.active, users.c.demo, users.c.id == username, users.c.username == username,
+            users.c.role == role, users.c.office_id == office,
+        ).values(password_hash=PASSWORDS.hash(f"{role}-demo-2026!")))
+PY
+    printf 'Restored %s. Run scripts/staging up with the same TENDR_STAGE_PROJECT.\n' "$project"
+    ;;
+  *) echo 'Usage: scripts/staging {up|smoke|status|down|backup DIR|restore DIR}' >&2; exit 2 ;;
+esac

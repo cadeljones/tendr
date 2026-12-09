@@ -41,6 +41,9 @@ e2e:
 recovery:
     ./scripts/verify recovery
 
+m2:
+    ./scripts/verify m2
+
 openapi:
     ./scripts/openapi generate
 

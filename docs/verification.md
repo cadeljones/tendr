@@ -8,7 +8,10 @@ Choose checks based on the behavior and boundaries a change can affect. Use the 
 | Auth, RLS, migrations, case state, worker jobs, or Redis/SSE recovery | `just test` / `./scripts/verify test` | Fresh migrations, real service and access tests, and frontend component tests. |
 | Provider-to-triage behavior, browser routing, or playback | `just e2e` / `./scripts/verify smoke` | The reference visit runs in two browser contexts through the real Compose stack. |
 | Multipart upload or open-tab upload recovery | `just recovery` / `./scripts/verify recovery` | Storage-confirmed parts are not resent after a dropout. Redis subscriber recovery is covered by `just test`. |
+| Amendments and iPhone-format media | `just m2` / `./scripts/verify m2` | An already-open triage tab receives a newer report, keeps notes, renders synthetic HEIC/HEVC previews, and rejects stale closure. |
 | Setup, runtime pins, or Compose startup | `just doctor`, then `just dev` or `docker compose up --build --wait` from a fresh clone | The documented prerequisites, startup, both app routes, and `/api/health` work without local agent settings or credentials. |
+
+Use the [staging rehearsal](staging.md) to verify the built apps behind the two-replica gateway and to rehearse recovery from a paired database and media backup.
 
 For docs-only changes, `python3 scripts/check-doc-links.py` is the targeted check when host Python is available. Use the [domain index](domains/README.md) to find tests for a specific behavior.
 

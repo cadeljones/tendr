@@ -1,16 +1,19 @@
 import logging
+from typing import Annotated
 
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
-from tendr import events, media, reports, security
+from tendr import events, media, office, reports, security
 from tendr.contracts import (
+    Amendment,
     Attachment,
+    Claim,
     Complete,
     DisposeMedia,
     Flag,
@@ -85,7 +88,7 @@ def session(identity: SignedIn) -> Session:
 
 @api.post("/auth/password")
 def password(body: Password, response: Response, identity: SignedIn) -> Session:
-    return security.change_password(*identity, body.password, response)
+    return security.change_password(*identity, body, response)
 
 
 @api.post("/auth/logout", status_code=204)
@@ -99,13 +102,32 @@ def patient_list(identity: Provider) -> list[Patient]:
 
 
 @api.get("/reports")
-def report_list(identity: Provider) -> list[Report]:
-    return reports.list_reports(*identity)
+def report_list(
+    identity: Provider,
+    offset: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> list[Report]:
+    return reports.list_reports(*identity, offset=offset, limit=limit)
 
 
 @api.post("/reports")
 def submit_report(body: Submission, identity: Provider) -> Report:
     return reports.submit(*identity, body)
+
+
+@api.get("/reports/{report_id}")
+def report_detail(report_id: str, identity: Provider) -> Report:
+    return reports.get_report(*identity, report_id, read=True)
+
+
+@api.get("/reports/{report_id}/versions")
+def report_versions(report_id: str, identity: Provider) -> list[Report]:
+    return reports.list_versions(*identity, report_id)
+
+
+@api.post("/reports/{report_id}/amend")
+def amend_report(report_id: str, body: Amendment, identity: Provider) -> Report:
+    return reports.amend(*identity, report_id, body)
 
 
 @api.post("/uploads")
@@ -134,13 +156,27 @@ def playback(attachment_id: str, identity: Clinical) -> SignedUrl:
 
 
 @api.get("/triage")
-def triage_list(identity: Triager) -> list[Report]:
-    return reports.list_reports(*identity)
+def triage_list(
+    identity: Triager,
+    offset: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> list[Report]:
+    return reports.list_reports(*identity, offset=offset, limit=limit)
 
 
 @api.get("/triage/{report_id}")
 def triage_detail(report_id: str, identity: Triager) -> Report:
     return reports.get_report(*identity, report_id, read=True)
+
+
+@api.get("/triage/{report_id}/versions")
+def triage_versions(report_id: str, identity: Triager) -> list[Report]:
+    return reports.list_versions(*identity, report_id)
+
+
+@api.post("/triage/{report_id}/claim")
+def claim_case(report_id: str, body: Claim, identity: Triager) -> Report:
+    return reports.claim(*identity, report_id, body)
 
 
 @api.post("/triage/{report_id}/review")
@@ -180,3 +216,4 @@ async def event_stream(request: Request) -> StreamingResponse:
 
 
 app.include_router(api)
+app.include_router(office.router)

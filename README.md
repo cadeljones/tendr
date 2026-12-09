@@ -2,7 +2,7 @@
 
 Home care providers submit visit observations, vitals, and short clips. A primary care office triage team reviews reports, flags high-risk cases, and records follow-up.
 
-**Milestone 1** is a local, synthetic-data workflow for evaluating the architecture and contributor experience.
+**Tendr's local demo uses synthetic data.** Start with the M1 reference visit below, then see [M2](docs/milestone-2.md) for amendments, multi-file phone media, queue ownership, office onboarding, and the [staging rehearsal](docs/staging.md).
 
 ## Run the M1 demo
 
@@ -23,7 +23,7 @@ You can also download a prebuilt binary from the [Just releases page](https://gi
 - Both web apps hot-reload. Run `just dev` again after changing lockfiles, container configuration or backend code. Local images pin Python 3.15.3 and Node 26.14.0 (the Node 26.15.0 image was unavailable at setup). The package lockfiles and CI keep upgrades explicit.
 - Use `just doctor` for setup, `just logs migrate` for startup, `just logs worker relay storage` for stuck clips, and `just logs api relay redis gateway` for paused updates. `just down` preserves data; `just reset-demo` asks before clearing the current checkout's demo volumes.
 - To use a second checkout, choose a distinct Compose project and both port values (`COMPOSE_PROJECT_NAME`, `TENDR_HTTP_PORT`, `TENDR_STORAGE_PORT`). Defaults bind to localhost on ports 8080 and 8333. Keep the browser on `localhost` so the cookie, storage signatures, and CORS use the configured origin.
-- To try first sign-in, run `docker compose run --rm seed uv run --no-sync python -m tendr.cli issue-temporary demo-new --role provider --office demo-office`. Sign in with the returned one-time password and set a permanent password. This new account has no assigned patients.
+- To try first sign-in, run `docker compose run --rm seed uv run --no-sync python -m tendr.cli issue-temporary demo-new --role provider --office demo-office`. Sign in with the returned one-time password and set a permanent password. The account can then select any patient in the demo office.
 - Optional editor tools and hooks: install the pinned Node line and `uv`, run `npm ci` in `frontend`, then `just hooks`. The required checks are container-based.
 - For database changes, update the models, run `just migration "describe the change"` against a clean local database at the committed head, and review the generated revision. Apply it with `just migrate`. For API changes, regenerate the frontend contract with `just openapi` after rebuilding the API image.
 

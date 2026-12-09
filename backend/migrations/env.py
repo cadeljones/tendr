@@ -1,7 +1,7 @@
 from alembic import context
 
 from tendr.db import engine
-from tendr.schema import metadata
+from tendr.office_schema import metadata
 
 with engine("MIGRATION_DATABASE_URL").connect() as connection:
     context.configure(connection=connection, target_metadata=metadata)
