@@ -2,9 +2,9 @@
 
 ## Tendr
 
-Start with the [README](README.md), [M1 checklist](docs/milestone-1.md), and [architecture map](docs/architecture.md). The [visit workflow](docs/domains/visit.md) links to the reference code and tests; use the [glossary](docs/glossary.md) and the relevant [access](docs/decisions/0001-access.md) or [workflow and delivery](docs/decisions/0002-workflow-and-delivery.md) record before changing behavior. These files supersede earlier chat proposals.
+Start with the [README](README.md), [M1 checklist](docs/milestone-1.md), and [architecture map](docs/architecture.md). Before changing a workflow, permission, or invariant, use the [domain index](docs/domains/README.md) to read the relevant behavior page and follow its links to the decision, code, and tests. The [glossary](docs/glossary.md) defines shared terms. These files supersede earlier chat proposals.
 
-Follow the reference workflow and shared checks as they land. Update behavior, tests, and canonical docs together. Add a targeted `Docs:` pointer when code depends on a non-obvious invariant. Keep shared guidance here for OpenCode, Codex, and Claude Code.
+When a change affects documented behavior, update the domain page and tests in the same change. Follow the [domain maintenance guide](docs/domains/README.md#maintain-a-domain-page), including targeted `Docs:` pointers, link validation, and a reference to the governing page and test in the handoff. Keep shared guidance here for OpenCode, Codex, and Claude Code.
 
 ## OpenRouter budget footer
 
