@@ -88,7 +88,7 @@ it("shows issued passwords only until dismissal and creates office patients", as
     screen.getByRole("heading", { name: "One-time password for new-provider" }),
   );
   expect(screen.getByText(/expires after 24 hours/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Dismiss password" }));
+  fireEvent.click(screen.getByRole("button", { name: /hide password/ }));
   expect(screen.queryByText("issued-test-password")).toBeNull();
   fireEvent.click(
     await screen.findByRole("button", {
@@ -97,7 +97,7 @@ it("shows issued passwords only until dismissal and creates office patients", as
   );
   fireEvent.click(screen.getByRole("button", { name: "Confirm reset" }));
   await screen.findByText("reset-test-password");
-  fireEvent.click(screen.getByRole("button", { name: "Dismiss password" }));
+  fireEvent.click(screen.getByRole("button", { name: /hide password/ }));
   expect(screen.queryByText("reset-test-password")).toBeNull();
 
   fireEvent.change(screen.getByLabelText("Patient name"), {

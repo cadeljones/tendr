@@ -161,11 +161,15 @@ function ReportSnapshot({
       </p>
       <p className="text-sm text-slate-600">
         Submitted{" "}
-        <time dateTime={report.submittedAt}>{new Date(report.submittedAt).toLocaleString()}</time>
+        <time dateTime={report.submittedAt}>
+          {new Date(report.submittedAt).toLocaleString()}
+        </time>
         {report.updatedAt !== report.submittedAt && (
           <>
             {" · Version updated "}
-            <time dateTime={report.updatedAt}>{new Date(report.updatedAt).toLocaleString()}</time>
+            <time dateTime={report.updatedAt}>
+              {new Date(report.updatedAt).toLocaleString()}
+            </time>
           </>
         )}
       </p>

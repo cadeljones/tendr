@@ -95,7 +95,7 @@ export function OfficeSettings({ session }: { session: Session }) {
             </code>
           </div>
           <Button variant="secondary" onClick={() => setCredential(null)}>
-            Dismiss password
+            I’ve shared it — hide password
           </Button>
         </section>
       )}

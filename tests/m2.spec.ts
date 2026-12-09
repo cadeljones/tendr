@@ -188,7 +188,7 @@ test("office patients are available to a new provider without assignment @m2", a
     await expect(credential).toBeVisible();
     const oneTime = await credential.locator("code").textContent();
     expect(oneTime).toMatch(/^[2-9A-HJ-NP-Z]{8}$/);
-    await credential.getByRole("button", { name: "Dismiss password" }).click();
+    await credential.getByRole("button", { name: /hide password/ }).click();
     await expect(credential).toBeHidden();
 
     const patients = office.getByRole("region", { name: "Office patients" });
