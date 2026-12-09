@@ -17,9 +17,13 @@ logs *services:
 down:
     docker compose down
 
-[confirm("Erase this checkout's local demo database, broker, and storage volumes?")]
 reset-demo:
-    docker compose down --volumes
+    #!/bin/sh
+    printf '%s' "Erase this checkout's local demo database, broker, and storage volumes? [y/N] " >&2
+    if IFS= read -r answer && [ "$answer" = y ]; then
+        exec docker compose down --volumes
+    fi
+    printf '%s\n' 'Reset canceled.' >&2
 
 demo-clip:
     docker compose --profile test build e2e
