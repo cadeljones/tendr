@@ -48,6 +48,12 @@ export function Provider({ session }: { session: Session }) {
 
   return (
     <div className="grid items-start gap-5 lg:grid-cols-[3fr_2fr]">
+      <a
+        className="justify-self-start text-sm font-medium text-teal-800 underline lg:hidden"
+        href="#submitted-reports"
+      >
+        Jump to submitted reports
+      </a>
       <div className="grid gap-5">
         <div hidden={!!amendment}>
           <ReportForm
@@ -66,7 +72,13 @@ export function Provider({ session }: { session: Session }) {
         )}
       </div>
       <Panel className="grid gap-3">
-        <h2 className="text-lg font-semibold">Submitted reports</h2>
+        <h2
+          id="submitted-reports"
+          tabIndex={-1}
+          className="text-lg font-semibold"
+        >
+          Submitted reports
+        </h2>
         <ErrorNotice error={reports.error} />
         {reports.isPending && <p role="status">Loading reports…</p>}
         {listed?.length === 0 && <p>No reports submitted yet.</p>}
@@ -146,6 +158,16 @@ function ReportSnapshot({
     <div className="grid gap-1">
       <p className="text-sm font-medium">
         {historical ? "Historical" : "Current"} version {report.version}
+      </p>
+      <p className="text-sm text-slate-600">
+        Submitted{" "}
+        <time dateTime={report.submittedAt}>{new Date(report.submittedAt).toLocaleString()}</time>
+        {report.updatedAt !== report.submittedAt && (
+          <>
+            {" · Version updated "}
+            <time dateTime={report.updatedAt}>{new Date(report.updatedAt).toLocaleString()}</time>
+          </>
+        )}
       </p>
       <p className="whitespace-pre-wrap break-words">{report.observations}</p>
       <p className="text-sm text-slate-600">

@@ -296,6 +296,12 @@ function Credentials({
             }}
           />
         </label>
+        {!session && (
+          <p className="text-sm text-slate-600">
+            First time signing in? Use the one-time password from your office to
+            set your permanent password.
+          </p>
+        )}
         {session && (
           <>
             <label>
