@@ -11,6 +11,14 @@ Home care providers submit visit observations, vitals, and short clips. A primar
 3. Sign in as `provider` / `provider-demo-2026!` and `triager` / `triager-demo-2026!`. Enter observations, pulse, and blood pressure for the seeded patient. Run `just demo-clip` to generate a synthetic MP4 and submit while the video is uploading. Watch it arrive in the triage queue, play it when ready, review it, flag it, and record follow-up. Without Just, build the fixture with `docker compose --profile test build e2e` and save it with `docker run --rm --entrypoint cat tendr-e2e:local /tests/demo.mp4 > demo.mp4`.
 4. Run `just check`, `just test`, `just e2e`, and optionally `just recovery`. Without Just, run `./scripts/verify check`, `test`, `smoke`, and `recovery` respectively. Verification uses separate Compose projects and volumes. To see the full path automatically, run the browser smoke.
 
+### Install Just (optional)
+
+- **macOS or Linux with Homebrew:** `brew install just`
+- **Linux with Cargo:** `cargo install just --locked`
+- **Windows:** `winget install --id Casey.Just -e`
+
+You can also download a prebuilt binary from the [Just releases page](https://github.com/casey/just/releases). Confirm with `just --version`, then run `just --list` from the repository root to see the available commands.
+
 ### Daily development
 
 - Both web apps hot-reload. Run `just dev` again after changing lockfiles, container configuration or backend code. Local images pin Python 3.15.3 and Node 26.14.0 (the Node 26.15.0 image was unavailable at setup). The package lockfiles and CI keep upgrades explicit.
