@@ -1,9 +1,10 @@
+import os
 from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import create_engine, insert, text
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import InvalidRequestError, ProgrammingError
 
 from tendr.cli import issue_temporary, revoke
 from tendr.db import engine
@@ -133,6 +134,16 @@ def test_service_roles_cannot_read_clinical_reports(services):
     for name in ("WORKER_DATABASE_URL", "RELAY_DATABASE_URL"):
         with engine(name).begin() as db, pytest.raises(ProgrammingError):
             db.execute(text("SELECT observations FROM reports"))
+
+
+def test_api_refuses_database_owner(postgres, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", os.environ["MIGRATION_DATABASE_URL"])
+    misconfigured = engine.__wrapped__()
+    try:
+        with pytest.raises(InvalidRequestError, match="can bypass row-level security"):
+            misconfigured.connect()
+    finally:
+        misconfigured.dispose()
 
 
 @pytest.mark.anyio

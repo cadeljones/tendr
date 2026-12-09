@@ -1,12 +1,14 @@
 """Authorize uploads and persist storage-confirmed completion intent."""
 
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import HTTPException
 from sqlalchemy import insert, select, update
 from sqlalchemy.engine import Connection, RowMapping
+from sqlalchemy.exc import SQLAlchemyError
 
 from tendr import storage
 from tendr.contracts import (
@@ -36,21 +38,26 @@ def create_upload(db: Connection, actor: Actor, data: UploadRequest) -> Upload:
     location = storage.path(assigned.office_id, actor.id, upload_id)
     lock(db, f"upload:{upload_id}")
     storage_id = storage.create(location)
-    db.execute(
-        insert(uploads).values(
-            id=upload_id,
-            provider_id=actor.id,
-            office_id=assigned.office_id,
-            patient_id=data.patientId,
-            filename=data.filename,
-            size=data.size,
-            storage_upload_id=storage_id,
-            status="uploading",
-            expires_at=expires,
-            next_attempt_at=expires,
+    try:
+        db.execute(
+            insert(uploads).values(
+                id=upload_id,
+                provider_id=actor.id,
+                office_id=assigned.office_id,
+                patient_id=data.patientId,
+                filename=data.filename,
+                size=data.size,
+                storage_upload_id=storage_id,
+                status="uploading",
+                expires_at=expires,
+                next_attempt_at=expires,
+            )
         )
-    )
-    audit_action(db, actor.id, assigned.office_id, upload_id, "upload-created")
+        audit_action(db, actor.id, assigned.office_id, upload_id, "upload-created")
+    except SQLAlchemyError:
+        with suppress(BotoCoreError, ClientError):
+            storage.abort(location, storage_id)
+        raise
     return Upload(id=upload_id, partSize=storage.PART_SIZE)
 
 
