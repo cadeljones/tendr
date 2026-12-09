@@ -21,7 +21,7 @@ In v1, both account-management capabilities come with the office-staff role. The
 
 ## Tradeoff and revisit
 
-Temporary passwords avoid a mail dependency but make staff responsible for secure handoff and recovery. Confirm the account identifier before implementing sign-in, and review password-only access before using real patient data.
+Temporary passwords avoid a mail dependency but make staff responsible for secure handoff and recovery. M1 uses a username as the account identifier, so sign-in does not require collecting an email address. Review password-only access before using real patient data.
 
 The broad office-staff role keeps v1 administration simple, but it grants more authority than some staff will need and lets one staff member revoke another. Script-only office lifecycle management keeps global privileges out of the web application, but it makes onboarding, offboarding, and recovery dependent on a system administrator. Before rollout, define how an office recovers if its last active staff member loses access.
 

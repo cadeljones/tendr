@@ -8,7 +8,7 @@ Home care providers submit visit observations, vitals, and short clips. A primar
 
 1. Clone the repo with Git and install Docker with Compose. Just is optional; running the demo needs no host Python, Node, or cloud credentials.
 2. Run `just dev` or `docker compose up --build --wait`. Startup applies migrations and seeds synthetic data. Open [Provider](http://localhost:8080/provider/) and [Triage](http://localhost:8080/triage/) in separate browser contexts (e.g., one normal and one private window).
-3. Sign in as `provider` / `provider-demo-2026!` and `triager` / `triager-demo-2026!`. Enter observations, pulse, and blood pressure for the seeded patient. Run `just demo-clip` to generate a synthetic MP4 and submit while the video is uploading. Watch it arrive in the triage queue, play it when ready, review it, flag it, and record follow-up.
+3. Sign in as `provider` / `provider-demo-2026!` and `triager` / `triager-demo-2026!`. Enter observations, pulse, and blood pressure for the seeded patient. Run `just demo-clip` to generate a synthetic MP4 and submit while the video is uploading. Watch it arrive in the triage queue, play it when ready, review it, flag it, and record follow-up. Without Just, build the fixture with `docker compose --profile test build e2e` and save it with `docker run --rm --entrypoint cat tendr-e2e:local /tests/demo.mp4 > demo.mp4`.
 4. Run `just check`, `just test`, `just e2e`, and optionally `just recovery`. Without Just, run `./scripts/verify check`, `test`, `smoke`, and `recovery` respectively. Verification uses separate Compose projects and volumes. To see the full path automatically, run the browser smoke.
 
 ### Daily development
