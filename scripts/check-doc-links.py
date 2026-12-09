@@ -1,7 +1,12 @@
 import re
 from pathlib import Path
 
-docs = [Path("README.md"), Path("AGENTS.md"), *Path("docs").rglob("*.md")]
+docs = [
+    Path("README.md"),
+    Path("AGENTS.md"),
+    *Path("docs").rglob("*.md"),
+    *Path(".agents/skills").glob("tendr-*/SKILL.md"),
+]
 broken = []
 for doc in docs:
     for target in re.findall(r"\]\(([^)]+)\)", doc.read_text()):

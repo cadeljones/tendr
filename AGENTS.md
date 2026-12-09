@@ -4,7 +4,9 @@
 
 Start with the [README](README.md), [M1 checklist](docs/milestone-1.md), and [architecture map](docs/architecture.md). Before changing a workflow, permission, or invariant, use the [domain index](docs/domains/README.md) to read the relevant behavior page and follow its links to the decision, code, and tests. The [glossary](docs/glossary.md) defines shared terms. These files supersede earlier chat proposals.
 
-When a change affects documented behavior, update the domain page and tests in the same change. Follow the [domain maintenance guide](docs/domains/README.md#maintain-a-domain-page), including targeted `Docs:` pointers, link validation, and a reference to the governing page and test in the handoff. Keep shared guidance here for OpenCode, Codex, and Claude Code.
+When a change affects documented behavior, use `tendr-docs` and update the domain page and tests in the same change. Follow the [domain maintenance guide](docs/domains/README.md#maintain-a-domain-page), including targeted `Docs:` pointers and a reference to the governing page and test in the handoff. Use `tendr-verify` and the [verification guide](docs/verification.md) to select checks and report what passed, failed, or was not run.
+
+Shared skills live in `.agents/skills/` for Codex and OpenCode and are linked from `.claude/skills/` for Claude Code. Update the shared source for all three agents.
 
 ## OpenRouter budget footer
 

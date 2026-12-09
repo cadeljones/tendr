@@ -27,4 +27,4 @@ You can also download a prebuilt binary from the [Just releases page](https://gi
 - Optional editor tools and hooks: install the pinned Node line and `uv`, run `npm ci` in `frontend`, then `just hooks`. The required checks are container-based.
 - For database changes, update the models, run `just migration "describe the change"` against a clean local database at the committed head, and review the generated revision. Apply it with `just migrate`. For API changes, regenerate the frontend contract with `just openapi` after rebuilding the API image.
 
-See the [M1 checklist](docs/milestone-1.md), [architecture map](docs/architecture.md), [domain docs](docs/domains/README.md), and [agent guide](AGENTS.md).
+See the [M1 checklist](docs/milestone-1.md), [architecture map](docs/architecture.md), [domain docs](docs/domains/README.md), [verification guide](docs/verification.md), and [agent guide](AGENTS.md).
