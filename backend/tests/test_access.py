@@ -17,6 +17,7 @@ from tests.conftest import sign_in
 async def test_temporary_setup_csrf_rotation_and_revocation(api, postgres):
     username = f"temporary-{uuid4().hex}"
     secret = issue_temporary(username, "triager", "demo-office")
+    assert len(secret) == 8
     async with api() as client, api() as replay:
         headers = await sign_in(client, username, secret)
         assert (await client.get("/api/auth/session")).json()["setupRequired"] is True

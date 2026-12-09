@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from hashlib import sha256
-from secrets import compare_digest, token_urlsafe
+from secrets import choice, compare_digest, token_urlsafe
 from typing import Annotated
 
 from argon2 import PasswordHasher
@@ -27,6 +27,11 @@ SETUP_TTL = timedelta(minutes=15)
 
 def secure_cookie() -> bool:
     return not local_mode() or os.environ.get("TENDR_PUBLIC_HTTPS") == "true"
+
+
+def new_temporary_password() -> str:
+    alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+    return "".join(choice(alphabet) for _ in range(8))
 
 
 def digest(value: str) -> str:

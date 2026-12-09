@@ -3,7 +3,6 @@
 import argparse
 import re
 from datetime import UTC, datetime, timedelta
-from secrets import token_urlsafe
 from uuid import uuid4
 
 from sqlalchemy import delete, insert, select, update
@@ -11,7 +10,7 @@ from sqlalchemy.dialects.postgresql import insert as upsert
 
 from tendr.db import demo_mode, engine
 from tendr.schema import assignments, offices, patients, sessions, users
-from tendr.security import PASSWORDS, audit_action
+from tendr.security import PASSWORDS, audit_action, new_temporary_password
 
 
 def seed() -> None:
@@ -61,7 +60,7 @@ def seed() -> None:
 def issue_temporary(username: str, role: str | None, office: str | None) -> str:
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,99}", username):
         raise SystemExit("Invalid username")
-    secret = token_urlsafe(24)
+    secret = new_temporary_password()
     values = {
         "password_hash": PASSWORDS.hash(secret),
         "demo": False,

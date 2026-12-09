@@ -1,6 +1,5 @@
 """Same-office onboarding. Docs: docs/decisions/0001-access.md."""
 
-from secrets import token_urlsafe
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException
@@ -10,7 +9,7 @@ from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import DBAPIError
 
 from tendr.contracts import Contract, Identifier, Role, User
-from tendr.security import PASSWORDS, Triager
+from tendr.security import PASSWORDS, Triager, new_temporary_password
 
 router = APIRouter(prefix="/api/office")
 
@@ -84,7 +83,7 @@ def list_staff(identity: Triager) -> list[Staff]:
 
 @router.post("/staff")
 def create_staff(body: NewStaff, identity: Triager) -> IssuedStaff:
-    secret = token_urlsafe(24)
+    secret = new_temporary_password()
     [row] = query(
         identity[0],
         "SELECT * FROM public.office_create_staff(:username, :role, :credential)",
@@ -97,7 +96,7 @@ def create_staff(body: NewStaff, identity: Triager) -> IssuedStaff:
 
 @router.post("/staff/{id}/reset")
 def reset_staff(id: Identifier, identity: Triager) -> Handoff:
-    secret = token_urlsafe(24)
+    secret = new_temporary_password()
     query(
         identity[0],
         "SELECT public.office_change_staff(:target, :credential)",

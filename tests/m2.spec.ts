@@ -184,7 +184,7 @@ test("office staff onboard an assigned provider and revoke the session @m2", asy
     });
     await expect(credential).toBeVisible();
     const oneTime = await credential.locator("code").textContent();
-    expect(oneTime).toBeTruthy();
+    expect(oneTime).toMatch(/^[2-9A-HJ-NP-Z]{8}$/);
     await credential.getByRole("button", { name: "Dismiss password" }).click();
     await expect(credential).toBeHidden();
 

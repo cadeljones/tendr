@@ -1,3 +1,4 @@
+import re
 from asyncio import gather
 from uuid import uuid4
 
@@ -30,6 +31,7 @@ async def test_office_handoff_uses_existing_single_use_login_and_revocation(api,
         account = created.json()
         account_id = account["id"]
         secret = account.pop("temporaryPassword")
+        assert re.fullmatch(r"[2-9A-HJ-NP-Z]{8}", secret)
         assert account == {
             "id": account_id,
             "username": username,
@@ -80,6 +82,7 @@ async def test_office_handoff_uses_existing_single_use_login_and_revocation(api,
         reset = await staff.post(f"{OFFICE}/staff/{account_id}/reset", headers=headers)
         assert reset.status_code == 200, reset.text
         replacement = reset.json()["temporaryPassword"]
+        assert re.fullmatch(r"[2-9A-HJ-NP-Z]{8}", replacement)
         assert replacement != secret
         assert (await provider.get("/api/auth/session")).status_code == 401
         assert not await valid(old_token, old_actor)
